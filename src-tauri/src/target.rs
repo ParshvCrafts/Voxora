@@ -4,18 +4,22 @@
 use std::ffi::c_void;
 
 use voxora_core::context::AppContext;
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
+};
 use windows::core::PWSTR;
 
 #[derive(Debug, Clone)]
 pub struct Target {
     pub ctx: AppContext,
+    /// The foreground window when recording started (HWND as an integer, so Target stays Send).
+    hwnd: isize,
 }
 
 pub fn foreground() -> Target {
@@ -27,7 +31,21 @@ pub fn foreground() -> Target {
         let n = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
         let title = String::from_utf16_lossy(&buf[..n]);
         let (exe, elevated) = process_info(pid);
-        Target { ctx: AppContext { exe, title, elevated: elevated && !self_elevated() } }
+        Target { ctx: AppContext { exe, title, elevated: elevated && !self_elevated() }, hwnd: hwnd.0 as isize }
+    }
+}
+
+/// If `overlay` has become the foreground window (a click on the caption card's X), give focus
+/// back to the app being dictated into: the paste goes wherever focus is. Leaves it alone if the
+/// user switched to some other app.
+pub fn refocus_if_taken(overlay: &tauri::WebviewWindow, t: &Target) {
+    let Ok(ov) = overlay.hwnd() else { return };
+    unsafe {
+        let back = HWND(t.hwnd as *mut c_void);
+        if GetForegroundWindow().0 == ov.0 && IsWindow(Some(back)).as_bool() {
+            tracing::warn!("overlay took focus; returning it to the target app");
+            let _ = SetForegroundWindow(back);
+        }
     }
 }
 

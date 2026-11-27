@@ -33,6 +33,10 @@ pub fn make_overlay(w: &WebviewWindow) {
     });
 }
 
+/// Always click-through on macOS: clicking a plain NSWindow would activate Voxora and take focus
+/// from the app being dictated into, so the caption card has no X here (the overlay hides it).
+pub fn set_click_through(_w: &WebviewWindow, _on: bool) {}
+
 /// Bottom-center of the screen the pointer is on, sized `w_pt` x `h_pt`. `orderFrontRegardless`
 /// shows the window without activating Voxora, so the app being dictated into keeps keyboard focus.
 pub fn show_overlay(w: &WebviewWindow, w_pt: f64, h_pt: f64, bottom_margin_pt: i32) {

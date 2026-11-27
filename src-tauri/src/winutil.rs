@@ -63,6 +63,20 @@ pub fn make_overlay(w: &tauri::WebviewWindow) {
     }
 }
 
+/// Clicks pass through the overlay, except while the live caption card (with its X) is up.
+/// WS_EX_NOACTIVATE stays set either way, so a click does not activate the window.
+pub fn set_click_through(w: &tauri::WebviewWindow, on: bool) {
+    let Some(hwnd) = hwnd(w) else { return };
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let t = WS_EX_TRANSPARENT.0 as isize;
+        let want = if on { ex | t } else { ex & !t };
+        if want != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+        }
+    }
+}
+
 /// Show bottom-center on the monitor the user is working on, sized `w_dip` x `h_dip` in that
 /// monitor's DPI, without activating.
 pub fn show_overlay(w: &tauri::WebviewWindow, w_dip: f64, h_dip: f64, bottom_margin_dip: i32) {

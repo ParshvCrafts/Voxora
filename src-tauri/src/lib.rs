@@ -118,6 +118,7 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::get_status,
+            commands::close_preview,
             commands::list_devices,
             commands::list_keys,
             commands::history,

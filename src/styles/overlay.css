@@ -15,10 +15,16 @@ body.overlay-body {
   user-select: none;
   cursor: default;
 }
+/* Stacked from the bottom: the pill keeps its place whether or not the caption card is above it. */
 #root {
   height: 100vh;
-  display: grid;
-  place-items: center;
+  box-sizing: border-box;
+  padding-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
 }
 
 .pill {
@@ -79,20 +85,54 @@ body.overlay-body {
   40% { opacity: 1; }
 }
 
-.pill.wide { max-width: 500px; width: 500px; justify-content: flex-start; }
-.pill.wide .bars span { max-height: 16px; }
-.live {
-  flex: 1;
-  min-width: 0;
+/* Live caption card (D19): fixed width, at most two lines (62 px), so it never grows over the
+   app below. The newest words stay at the bottom; older lines scroll out of the top. */
+.caption {
+  position: relative;
+  width: 420px;
+  flex: none;
+  box-sizing: border-box;
+  padding: 10px 34px 10px 14px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.88);
+  box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.12), 0 4px 10px rgba(0, 0, 0, 0.25);
+  color: #f5f5f7;
+  font-size: 15px;
+  line-height: 21px;
+  transition: opacity 180ms ease, transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.caption.out {
+  opacity: 0;
+  transform: translateY(6px);
+  visibility: hidden;
+  transition: opacity 180ms ease, transform 240ms ease, visibility 0s 240ms;
+}
+.caption.in { opacity: 1; transform: none; }
+.caption.in.dim { opacity: 0.55; }
+.caption .tail {
+  max-height: 42px;
   display: flex;
+  flex-direction: column;
   justify-content: flex-end;
   overflow: hidden;
-  white-space: nowrap;
-  color: rgba(245, 245, 247, 0.82);
-  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 36px);
-  mask-image: linear-gradient(to right, transparent 0, #000 36px);
 }
-.live span { flex: none; }
+.close {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.45);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.close:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
 
 .msg { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ok { color: #fff; flex: none; }
@@ -103,5 +143,5 @@ body.overlay-body {
 
 @media (prefers-reduced-motion: reduce) {
   .rec, .thinking span { animation: none; }
-  .pill { transition: none; }
+  .pill, .caption { transition: none; }
 }

@@ -42,7 +42,10 @@ use crate::winutil;
 const PREVIEW_EVERY_MS: u64 = 450;
 const PREVIEW_WINDOW_SECS: u32 = 10;
 const PREVIEW_MAX_ASR_MS: u64 = 700;
-const PREVIEW_WIDTH: f64 = 520.0;
+/// The overlay window while the caption card shows (DIP): a fixed two-line card above the pill,
+/// so it never grows over the app being dictated into.
+const CARD_W: f64 = 440.0;
+const CARD_H: f64 = 134.0;
 
 pub struct Paths {
     pub root: PathBuf,
@@ -146,8 +149,12 @@ pub struct Engine {
     /// Dictations are transcribed and pasted in the order they were spoken (tokio's Mutex is FIFO).
     process_lock: tokio::sync::Mutex<()>,
     restarting_llm: AtomicBool,
-    /// The live preview has words to show this session, so the pill is wide (D19).
+    /// The live preview has words to show this session, so the caption card is up (D19).
     preview_wide: AtomicBool,
+    /// The user closed the card with its X: no more previews this session.
+    preview_closed: AtomicBool,
+    /// The app being dictated into, so a click on the card's X can hand focus back to it.
+    focus_target: Mutex<Option<Target>>,
     /// Last recording whose transcription failed, kept in RAM for "Retry".
     failed_audio: Mutex<Option<(Recording, Target, Profile)>>,
     tx: UnboundedSender<Msg>,
@@ -195,6 +202,8 @@ impl Engine {
             process_lock: tokio::sync::Mutex::new(()),
             restarting_llm: AtomicBool::new(false),
             preview_wide: AtomicBool::new(false),
+            preview_closed: AtomicBool::new(false),
+            focus_target: Mutex::new(None),
             failed_audio: Mutex::new(None),
             audio,
             paths,
@@ -235,22 +244,44 @@ impl Engine {
         crate::tray::refresh(&self.app);
     }
 
-    /// The window is only as wide as what the pill shows (D16): compact for the dot and bars,
-    /// wider for a message, widest for the live preview's words (D19).
+    /// The window is only as big as what it shows (D16): compact for the dot and bars, wider for a
+    /// message, and taller for the live preview's caption card (D19). It takes clicks only while
+    /// the card (and its X) is up; otherwise clicks pass through to the app below.
     fn overlay(&self, kind: &'static str, message: Option<String>, hands_free: bool) {
         let Some(w) = self.app.get_webview_window("overlay") else { return };
-        let width = if message.is_some() {
-            340.0
-        } else if kind == "listening" && self.preview_wide.load(Ordering::SeqCst) {
-            PREVIEW_WIDTH
+        let card = self.card_up() && message.is_none() && matches!(kind, "listening" | "processing");
+        let (width, height) = if card {
+            (CARD_W, CARD_H)
+        } else if message.is_some() {
+            (340.0, 64.0)
         } else {
-            184.0
+            (184.0, 64.0)
         };
         let _ = self.app.emit_to("overlay", "overlay", Overlay { kind, message, hands_free });
+        winutil::set_click_through(&w, !card);
         if kind == "hidden" {
             winutil::hide_overlay(&w);
         } else {
-            winutil::show_overlay(&w, width, 64.0, 56);
+            winutil::show_overlay(&w, width, height, 56);
+        }
+    }
+
+    fn card_up(&self) -> bool {
+        self.preview_wide.load(Ordering::SeqCst) && !self.preview_closed.load(Ordering::SeqCst)
+    }
+
+    /// The X on the caption card: hide it and stop previews for this dictation; recording goes
+    /// on. If the click gave the overlay focus, focus goes back to the app, since the paste
+    /// lands wherever focus is.
+    pub fn close_preview(&self) {
+        self.preview_closed.store(true, Ordering::SeqCst);
+        let Some(w) = self.app.get_webview_window("overlay") else { return };
+        winutil::set_click_through(&w, true);
+        if let Some(t) = self.focus_target.lock().unwrap().as_ref() {
+            target::refocus_if_taken(&w, t);
+        }
+        if self.preview_wide.load(Ordering::SeqCst) {
+            winutil::show_overlay(&w, 184.0, 64.0, 56);
         }
     }
 
@@ -321,8 +352,10 @@ impl Engine {
         let target = target::foreground();
         let profile = resolve(&target.ctx, &s.app_rules, s.mode, s.auto_context);
         let id = self.session_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        *self.focus_target.lock().unwrap() = Some(target.clone());
         *self.session.lock().unwrap() = Some(Session { id, target, profile });
         self.preview_wide.store(false, Ordering::SeqCst);
+        self.preview_closed.store(false, Ordering::SeqCst);
         hotkey::set_recording(true);
         tracing::info!(app = %self.session.lock().unwrap().as_ref().map(|s| s.target.ctx.exe.clone()).unwrap_or_default(), mode = ?profile.mode, "recording started");
         self.overlay("listening", None, false);
@@ -361,7 +394,7 @@ impl Engine {
             let mut shown = String::new();
             loop {
                 tokio::time::sleep(Duration::from_millis(PREVIEW_EVERY_MS)).await;
-                if !me.session_live(id) {
+                if !me.session_live(id) || me.preview_closed.load(Ordering::SeqCst) {
                     return;
                 }
                 let audio = me.audio.clone();
@@ -386,7 +419,7 @@ impl Engine {
                     );
                     return;
                 }
-                if !me.session_live(id) {
+                if !me.session_live(id) || me.preview_closed.load(Ordering::SeqCst) {
                     return;
                 }
                 let Some(text) = asr_filter::clean(&tr.text, speech_ms) else { continue };
@@ -397,7 +430,8 @@ impl Engine {
                 if !me.preview_wide.swap(true, Ordering::SeqCst)
                     && let Some(w) = me.app.get_webview_window("overlay")
                 {
-                    winutil::show_overlay(&w, PREVIEW_WIDTH, 64.0, 56);
+                    winutil::set_click_through(&w, false);
+                    winutil::show_overlay(&w, CARD_W, CARD_H, 56);
                 }
                 let _ = me.app.emit_to("overlay", "partial", text);
             }

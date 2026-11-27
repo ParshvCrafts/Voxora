@@ -25,6 +25,12 @@ pub fn save_settings(engine: E<'_>, settings: Settings) -> Result<(), String> {
     engine.update_settings(settings)
 }
 
+/// The X on the live caption card (overlay window).
+#[tauri::command]
+pub fn close_preview(engine: E<'_>) {
+    engine.close_preview();
+}
+
 #[tauri::command]
 pub fn get_status(engine: E<'_>) -> EngineStatus {
     engine.status()

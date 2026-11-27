@@ -26,6 +26,9 @@ pub fn foreground() -> Target {
     Target { ctx: AppContext { exe, title: String::new(), elevated: secure } }
 }
 
+/// The macOS overlay never takes clicks (see `winutil::set_click_through`), so it never has focus.
+pub fn refocus_if_taken(_overlay: &tauri::WebviewWindow, _t: &Target) {}
+
 pub fn has_foreground() -> bool {
     NSWorkspace::sharedWorkspace().frontmostApplication().is_some()
 }

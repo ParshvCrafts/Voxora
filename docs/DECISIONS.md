@@ -193,3 +193,17 @@ database. One fresh critic round: it asked for a tighter HUD, a longer hold on t
 seconds of text cards and a cleaner KaTeX crop (all done). It also asked to re-record ChatGPT
 signed in; that was declined because it would put the owner's account on camera. Source and
 steps: `video/README.md`.
+
+## D21: Live words in a caption card above the pill (2026-11-27)
+
+The owner did not like the words sharing the pill with the bars (D19 first cut: a 500 px wide
+pill). Three throwaway prototypes were compared (a one-line strip, a caption card, the pill
+growing upward); the owner picked the caption card. It is fixed at 420 px wide and at most two
+lines (62 px), so it cannot grow over the text box being dictated into; older lines scroll out
+of the top. The pill stays compact and in the same place. The card stays dimmed while the text
+is cleaned up, then leaves. It has an X that hides it and stops previews for that dictation; the
+setting "Show words while you speak" (on by default) turns it off for good. To make the X
+clickable the overlay drops `WS_EX_TRANSPARENT` only while the card is up (`WS_EX_NOACTIVATE`
+stays), and if a click still gives the overlay focus, focus is handed back to the target window,
+because the paste goes wherever focus is. macOS keeps the overlay click-through (clicking a plain
+NSWindow activates the app), so the card has no X there.
