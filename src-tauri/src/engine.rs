@@ -157,6 +157,9 @@ pub struct Engine {
     focus_target: Mutex<Option<Target>>,
     /// Last recording whose transcription failed, kept in RAM for "Retry".
     failed_audio: Mutex<Option<(Recording, Target, Profile)>>,
+    /// Exact and final words of the last dictation if it is not in history (history is off):
+    /// "paste last" must not reach back to an older one. RAM only.
+    unsaved_last: Mutex<Option<(String, String)>>,
     tx: UnboundedSender<Msg>,
 }
 
@@ -205,6 +208,7 @@ impl Engine {
             preview_closed: AtomicBool::new(false),
             focus_target: Mutex::new(None),
             failed_audio: Mutex::new(None),
+            unsaved_last: Mutex::new(None),
             audio,
             paths,
             app,
@@ -560,6 +564,7 @@ impl Engine {
             Path::Partial { kept, total, why } => Some(format!("{kept} of {total} parts kept as spoken ({why})")),
             _ => None,
         };
+        *self.unsaved_last.lock().unwrap() = id.is_none().then(|| (raw.clone(), outcome.text.clone()));
         if let Some(id) = id {
             let _ = self.store(|st| {
                 st.set_final(
@@ -667,19 +672,36 @@ impl Engine {
 
     /// `exact`: the words as transcribed, before rules and AI.
     pub async fn repaste_last(self: &Arc<Self>, exact: bool) {
-        let Some(last) = self.store(|st| st.last()).ok().flatten() else {
+        // While a dictation is being processed, "last" would be its unfinished text or the one
+        // before it, and the finished text is about to be pasted anyway.
+        let Ok(_idle) = self.process_lock.try_lock() else {
+            if self.session.lock().unwrap().is_none() {
+                self.overlay("processing", Some("Still working on your dictation…".into()), false);
+            }
+            return;
+        };
+        let unsaved = self.unsaved_last.lock().unwrap().clone();
+        let last = unsaved.or_else(|| {
+            let d = self.store(|st| st.last()).ok().flatten()?;
+            Some((d.raw_text.clone(), d.best_text().to_string()))
+        });
+        let Some((raw, finished)) = last else {
             self.overlay("notice", Some("Nothing to paste yet".into()), false);
             return self.overlay_hide_after(1200);
         };
         let s = self.settings();
         let ctx = target::foreground().ctx;
         let profile = resolve(&ctx, &s.app_rules, s.mode, s.auto_context);
-        let (status, _, _) =
-            self.insert(if exact { &last.raw_text } else { last.best_text() }, &ctx, profile, &s).await;
+        let (status, _, _) = self.insert(if exact { &raw } else { &finished }, &ctx, profile, &s).await;
         if status != RowStatus::Inserted {
             self.overlay("notice", Some(format!("Copied. Paste it with {PASTE_KEYS}.")), false);
             self.overlay_hide_after(2500);
         }
+    }
+
+    /// "Clear history" also drops the last dictation kept in RAM.
+    pub fn forget_unsaved(&self) {
+        self.unsaved_last.lock().unwrap().take();
     }
 
     pub async fn retry_failed(self: &Arc<Self>) {
@@ -844,12 +866,15 @@ impl Engine {
         let llm = self.llm.read().unwrap().clone();
         if s.llm.managed {
             self.set_status(|st| st.llm = "starting".into());
-            let side = Arc::new(llm_sidecar(&self.paths, &s, true));
+            // Without a GPU the CPU build accepts the GPU flags and starts fine, so the number of
+            // slots has to come from the hardware, not from which attempt this is.
+            let slots = if self.status.lock().unwrap().gpu.is_some() { pipeline::PARALLEL } else { 1 };
+            let side = Arc::new(llm_sidecar(&self.paths, &s, true, slots));
             *self.llm_server.write().unwrap() = Some(side.clone());
             if let Err(e) = side.ensure_running(Duration::from_secs(120)).await {
                 tracing::warn!("GPU rewrite engine failed ({e}); retrying on CPU");
                 side.stop();
-                let cpu = Arc::new(llm_sidecar(&self.paths, &s, false));
+                let cpu = Arc::new(llm_sidecar(&self.paths, &s, false, 1));
                 *self.llm_server.write().unwrap() = Some(cpu.clone());
                 if let Err(e) = cpu.ensure_running(Duration::from_secs(120)).await {
                     self.set_status(|st| st.llm = format!("error: {}", first_line(&e)));
@@ -1116,11 +1141,11 @@ fn asr_sidecar(p: &Paths, s: &Settings, gpu: bool) -> Sidecar {
     )
 }
 
-fn llm_sidecar(p: &Paths, s: &Settings, gpu: bool) -> Sidecar {
+fn llm_sidecar(p: &Paths, s: &Settings, gpu: bool, slots: usize) -> Sidecar {
     // Long dictations are rewritten in pieces, several at once (D22). The context is shared
     // between slots, so a large dictionary in the prompt still fits. On a CPU the slots would
     // only slow each other down.
-    let (slots, context) = if gpu { (pipeline::PARALLEL, 8192) } else { (1, 4096) };
+    let context = if slots > 1 { 8192 } else { 4096 };
     let args = vec![
         "-m".into(),
         p.models.join(&s.llm.model).display().to_string(),

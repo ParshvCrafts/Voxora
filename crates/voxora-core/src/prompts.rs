@@ -82,7 +82,13 @@ fn examples(mode: Mode) -> &'static [(&'static str, &'static str)] {
             "The thing I want is a settings page where people can change the theme. I was thinking maybe we also let them pick the font size, because my dad uses the app and he always complains that he can't read it, so I think that would be really helpful.\n\nAlso, can you check if the save button works on mobile? Last time I tried it, it didn't do anything.",
         ),
     ];
+    // Every list needs a self-correction: without one the 4B model leaves both versions in, or
+    // swaps them (seen in the real app, D25).
     const TECH: &[(&str, &str)] = &[
+        (
+            "um set the timeout in config.yaml to 30 seconds. Actually no, make it 60 seconds, and then uh restart the worker",
+            "Set the timeout in config.yaml to 60 seconds, and then restart the worker.",
+        ),
         (
             "okay so in the load_config function uh we need to like handle the case where the yaml file is missing and then just return the defaults",
             "In the load_config function, we need to handle the case where the YAML file is missing and return the defaults.",
@@ -90,6 +96,10 @@ fn examples(mode: Mode) -> &'static [(&'static str, &'static str)] {
         ("what is the capital of france", "What is the capital of France?"),
     ];
     const MATH: &[(&str, &str)] = &[
+        (
+            "um let's meet about the proof on Tuesday at 2 PM. Actually no, make it Wednesday at 4:30 PM",
+            "Let's meet about the proof on Wednesday at 4:30 PM.",
+        ),
         (
             "so the loss is uh the sum from i equals 1 to n of y sub i minus y hat sub i squared",
             "The loss is $\\sum_{i=1}^{n} (y_i - \\hat{y}_i)^2$.",
@@ -170,6 +180,16 @@ mod tests {
         assert!(sys.contains("PyTorch") && sys.contains("Slack.exe"));
         // Few-shot replies are valid JSON in the same shape we parse.
         assert!(parse_reply(m[2]["content"].as_str().unwrap()).is_some());
+    }
+
+    #[test]
+    fn every_mode_shows_a_self_correction() {
+        for m in Mode::ALL {
+            assert!(
+                examples(m).iter().any(|(i, o)| i.to_lowercase().contains("actually no") && !o.contains("no")),
+                "{m:?}"
+            );
+        }
     }
 
     #[test]

@@ -49,6 +49,8 @@ pub enum Violation {
         before: usize,
         after: usize,
     },
+    /// "A, actually no, B" became "B, actually no, A": the retracted version won.
+    SwappedCorrection(String),
 }
 
 impl std::fmt::Display for Violation {
@@ -66,6 +68,7 @@ impl std::fmt::Display for Violation {
             Violation::LostContent { lost, total } => write!(f, "{lost}/{total} content words were lost"),
             Violation::LostClause(c) => write!(f, "dropped {c:?}"),
             Violation::Negation { before, after } => write!(f, "{before} negations became {after}"),
+            Violation::SwappedCorrection(w) => write!(f, "moved {w:?} to the retracted side of a correction"),
         }
     }
 }
@@ -306,6 +309,26 @@ fn retracted(s: &str, cues: &[&str]) -> Vec<std::ops::Range<usize>> {
     out
 }
 
+/// A correction the model left in the text must still point the same way: the first word given
+/// after the cue may not turn up only before it.
+fn swapped_correction(source: &str, candidate: &str) -> Option<String> {
+    let (src, cand) = (source.to_lowercase(), candidate.to_lowercase());
+    let facts = |s: &str| -> Vec<String> {
+        s.split_whitespace()
+            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_string())
+            .filter(|w| (w.len() > 3 && !STOPWORDS.contains(&w.as_str())) || w.contains(|c: char| c.is_ascii_digit()))
+            .collect()
+    };
+    // Fewer cues than before: a correction was resolved, and the ones left may be plain words.
+    let kept = |cue: &&&str| src.matches(**cue).count() == cand.matches(**cue).count();
+    STRONG_CUES.iter().filter(kept).find_map(|cue| {
+        let ((_, src_after), (cand_before, cand_after)) = (src.split_once(cue)?, cand.split_once(cue)?);
+        let near = src_after.split_whitespace().take(6).collect::<Vec<_>>().join(" ");
+        let (before, after) = (facts(cand_before), facts(cand_after));
+        facts(&near).into_iter().find(|w| before.contains(w) && !after.contains(w))
+    })
+}
+
 /// How much of the wording a mode may change.
 struct Limits {
     new_words: f32,
@@ -337,6 +360,10 @@ pub fn check(source: &str, candidate: &str, mode: Mode) -> Result<(), Violation>
     let opening = source.to_lowercase().split_whitespace().take(12).collect::<Vec<_>>().join(" ");
     if PREAMBLES.iter().any(|p| cl.starts_with(p) && !opening.contains(p.trim_end())) {
         return Err(Violation::Preamble);
+    }
+
+    if let Some(w) = swapped_correction(source, cand) {
+        return Err(Violation::SwappedCorrection(w));
     }
 
     let weak = retracted(source, CORRECTION_CUES);
@@ -594,6 +621,29 @@ mod tests {
         );
         let near = "Book the small car for the airport trip, actually no, book the big van for Jonas.";
         assert_eq!(ok(near, "Book the big van for Jonas.", Mode::Clean), Ok(()));
+    }
+
+    #[test]
+    fn rejects_a_correction_turned_around() {
+        // Real output of the 4B model in Technical mode.
+        let src = "Rename the function to load_config, actually no, call it read_config, and update the tests.";
+        let bad = "Rename the function to read_config, actually no, call it load_config, and update the tests.";
+        assert_eq!(ok(src, bad, Mode::Technical), Err(Violation::SwappedCorrection("read_config".into())));
+        assert_eq!(ok(src, src, Mode::Technical), Ok(()), "left unresolved is clumsy, not wrong");
+        assert_eq!(ok(src, "Rename the function to read_config and update the tests.", Mode::Technical), Ok(()));
+        let src = "Send it to Sarah, sorry, to Priya by 5, and tell Sarah that I am sorry about the delay.";
+        assert!(
+            ok(
+                src,
+                "Send it to Priya, sorry, to Sarah by 5, and tell Sarah that I am sorry about the delay.",
+                Mode::Clean
+            )
+            .is_err()
+        );
+        assert_eq!(
+            ok(src, "Send it to Priya by 5, and tell Sarah that I am sorry about the delay.", Mode::Clean),
+            Ok(())
+        );
     }
 
     #[test]

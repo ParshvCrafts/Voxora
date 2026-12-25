@@ -246,12 +246,13 @@ pub fn load(path: &Path) -> LoadOutcome {
 }
 
 /// `exact_key` is newer than the other two shortcuts: if an older file already uses its default
-/// letter, move it instead of leaving two shortcuts on one key.
+/// letter, move it instead of leaving two shortcuts on one key. Never to E: AltGr+E types the
+/// euro sign on many European keyboards, and Windows reports AltGr as Ctrl+Alt.
 fn free_exact_key(mut s: Settings) -> Settings {
     let k = &mut s.hotkey;
     let taken = [k.cycle_mode_key.to_ascii_uppercase(), k.repaste_key.to_ascii_uppercase()];
     if taken.contains(&k.exact_key.to_ascii_uppercase()) {
-        k.exact_key = ['R', 'E', 'W'].into_iter().find(|c| !taken.contains(c)).expect("two of three can be taken");
+        k.exact_key = ['R', 'W', 'Y'].into_iter().find(|c| !taken.contains(c)).expect("two of three can be taken");
     }
     s
 }
@@ -297,8 +298,8 @@ mod tests {
         let p = dir.path().join("settings.json");
         for (json, want) in [
             (r#"{"hotkey":{"cycle_mode_key":"M"}}"#, 'R'),
-            (r#"{"hotkey":{"repaste_key":"r"}}"#, 'E'),
-            (r#"{"hotkey":{"cycle_mode_key":"R","repaste_key":"E"}}"#, 'W'),
+            (r#"{"hotkey":{"repaste_key":"r"}}"#, 'W'),
+            (r#"{"hotkey":{"cycle_mode_key":"R","repaste_key":"W"}}"#, 'Y'),
         ] {
             std::fs::write(&p, json).unwrap();
             assert_eq!(load(&p).settings().hotkey.exact_key, want, "{json}");

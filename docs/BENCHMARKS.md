@@ -90,7 +90,8 @@ would be pasted.
 "what have you tried" into "what they have tried". The other 9 speech misses come from recognition,
 mostly spelling ("Thomas" for "Tomas"). One run per case, 2026-12-25, same machine as above.
 
-The short sets did not regress: 30/30, and 19/19 key facts. Golden exact matches went from 16 to 15:
+The short sets did not regress: 36/36 with reference text (the original 30 plus six self-corrections
+in Technical mode, D25), and 19/19 key facts. Golden exact matches went from 16 to 15:
 `g02` now keeps the speaker's "maybe", which D22 asks for.
 
 ```powershell
@@ -112,6 +113,9 @@ release to paste completion (`total_ms` in the history database).
 | Esc cancels, nothing inserted | pass |
 | 5 s of silence, nothing inserted | pass |
 | Spoken math ("x squared plus y squared equals z squared" → `x² + y² = z²`) | pass |
+| 87 s dictation (258 words): every point kept, pasted once, 4.6 to 4.9 s after release (2026-12-25) | pass |
+| Ctrl+Alt+R pastes the exact words, Ctrl+Alt+V the final text; neither pastes while a dictation is processing | pass |
+| Same shortcuts with history off use the latest dictation, not an older saved one | pass |
 
 | Path | Key release → text inserted (7 dictations, release build) |
 |---|---|

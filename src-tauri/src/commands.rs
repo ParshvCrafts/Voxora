@@ -58,6 +58,7 @@ pub fn history_delete(engine: E<'_>, id: i64) -> Result<(), String> {
 
 #[tauri::command]
 pub fn history_clear(engine: E<'_>) -> Result<(), String> {
+    engine.forget_unsaved();
     engine.store(|s| s.clear()).map_err(|e| e.to_string())
 }
 

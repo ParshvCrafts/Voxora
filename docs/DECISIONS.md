@@ -247,3 +247,22 @@ Final / Exact words switch, "Copy both" (labelled for an AI assistant), a tray i
 to paste the exact words of the last dictation. "Exact" means what the speech recognizer returned,
 minus noise tags and decoding loops, before rules and AI; Whisper itself leaves out some "um"s.
 Rejected: always pasting both, which doubles the text in every app.
+
+## D25: Self-corrections need an example in every prompt, and the guard checks their direction (2026-12-25)
+Running the real app found what the evals had missed: in Technical mode (terminals, editors, AI
+chats) the D22 prompt left "Tuesday at 2:00 p.m. Actually no, make it Wednesday" as spoken, and once
+swapped `load_config` and `read_config`, which reverses the request. Corrections were only evaluated
+in Clean mode, and the Technical and Math prompts had no example of one. Changes:
+- Every mode's examples now include a self-correction (a test enforces it), and `cases.json` has six
+  corrections in Technical mode (36 cases, all pass with reference text).
+- The guard rejects a rewrite that keeps the cue but moves the corrected word to the retracted side.
+- "Scratch that" drops the sentence before it even when the speech recognizer ended that sentence
+  with a full stop. Before, both versions were pasted without the cue. A dot inside `config.yaml` or
+  `2.0` no longer counts as the end of a sentence.
+- "Paste last" and "paste exact" do nothing while a dictation is still being processed (they pasted
+  its unfinished text), and with history off they use the latest dictation, kept in memory only,
+  instead of an older saved one.
+- In a terminal, a rewrite that adds a line break to spoken ones is discarded, and kept text is not
+  recapitalized (`kubectl` stays `kubectl`).
+Known gap: when the model expands a name ("Postgres" to "PostgreSQL") the guard still rejects that
+piece and the spoken words are pasted.

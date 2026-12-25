@@ -7,6 +7,7 @@ use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::chunk::sentence_starts;
 use crate::math;
 use crate::mode::Mode;
 
@@ -253,14 +254,15 @@ pub(crate) fn upper_first(s: &str) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
-/// Drop everything from the start of the current sentence up to and including the cue.
+/// Drop the sentence the cue follows, and the cue. Whisper often writes the pause before the cue
+/// as a full stop ("Use A. Scratch that, use B."), so the sentence may already look finished.
 fn scratch_that(s: &str) -> String {
     let mut s = s.to_string();
     while let Some(m) = SCRATCH.find(&s) {
-        let before = &s[..m.start()];
-        let keep = before.rfind(['.', '!', '?', '\n']).map_or(0, |i| i + 1);
+        let before = s[..m.start()].trim_end();
+        let keep = sentence_starts(before).last().copied().unwrap_or(0);
         let after = upper_first(&s[m.end()..]);
-        s = format!("{} {after}", &before[..keep]).trim().to_string();
+        s = format!("{}{after}", &before[..keep]).trim().to_string();
     }
     s
 }
@@ -710,6 +712,17 @@ mod tests {
             run(Mode::Clean, "We ship Monday. Use the old build, scratch that, use the new one."),
             "We ship Monday. Use the new one."
         );
+        // The cue as its own sentence, the way Whisper usually punctuates it.
+        for (said, want) in [
+            ("We ship Monday. Use the old build. Scratch that, use the new one.", "We ship Monday. Use the new one."),
+            ("Use the old build. Scratch that. Use the new one.", "Use the new one."),
+            ("Buy milk. Buy eggs. Scratch that.", "Buy milk."),
+            ("Scratch that, use the new one.", "Use the new one."),
+            // A dot inside a name or number does not end a sentence.
+            ("Open config.yaml in version 2.0 first, scratch that, open main.py.", "Open main.py."),
+        ] {
+            assert_eq!(run(Mode::Clean, said), want, "{said}");
+        }
         assert_eq!(run(Mode::Clean, "Um, so basically I was thinking we refactor"), "I was thinking we refactor.");
     }
 

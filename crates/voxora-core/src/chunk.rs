@@ -93,9 +93,9 @@ pub fn split(text: &str, size: Size) -> Vec<Chunk<'_>> {
         .collect()
 }
 
-/// Byte ranges covering all of `text`, each at most `size.max` words, whitespace included.
-fn sentences(text: &str, size: Size) -> Vec<(usize, usize)> {
-    let mut cuts: Vec<usize> = BOUNDARY
+/// Byte offsets where a new sentence or line starts, after the first.
+pub(crate) fn sentence_starts(text: &str) -> Vec<usize> {
+    BOUNDARY
         .find_iter(text)
         .filter(|m| {
             let head = text[..m.end()].trim_end();
@@ -107,7 +107,12 @@ fn sentences(text: &str, size: Size) -> Vec<(usize, usize)> {
         })
         .map(|m| m.end())
         .filter(|&e| e < text.len())
-        .collect();
+        .collect()
+}
+
+/// Byte ranges covering all of `text`, each at most `size.max` words, whitespace included.
+fn sentences(text: &str, size: Size) -> Vec<(usize, usize)> {
+    let mut cuts = sentence_starts(text);
     cuts.push(text.len());
     let mut out = Vec::new();
     let mut from = 0;

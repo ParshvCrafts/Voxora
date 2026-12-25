@@ -5,7 +5,11 @@
 # Needs: VB-Audio Virtual Cable; Voxora (debug or release build) started with VOXORA_TEST_INJECTED=1 and
 # its microphone set to "CABLE Output"; bench audio generated (scripts/gen-bench-audio.ps1).
 # -Out: the cable's playback endpoint (its name varies by driver install, e.g. "Speakers (2- VB-Audio Virtual Cable)").
-param([string]$Audio = "$PSScriptRoot\..\bench\audio", [string]$Out = "CABLE Input")
+# -Only: run one part (the long dictation alone plays for about 100 s).
+# To keep test dictations out of your own history and settings, start Voxora with LOCALAPPDATA set to
+# a folder whose Voxora\models and Voxora\runtime are junctions to the real ones.
+param([string]$Audio = "$PSScriptRoot\..\bench\audio", [string]$Out = "CABLE Input",
+  [ValidateSet("all", "short", "long", "window")][string]$Only = "all")
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type @"
@@ -59,12 +63,19 @@ function WaitText([string]$before, [int]$ms = 8000) {
   while ((Get-Date) -lt $end) { [Windows.Forms.Application]::DoEvents(); if ($box.Text -ne $before) { Pump 300; return $box.Text }; Start-Sleep -Milliseconds 20 }
   return $box.Text
 }
+$CTRL = 0xA2; $LALT = 0xA4
+function Shortcut([byte]$key) {
+  if ([K]::GetForegroundWindow() -ne $form.Handle) { $form.Close(); throw "Test window lost focus; aborting." }
+  foreach ($k in $CTRL, $LALT, $key) { [K]::Down($k) }
+  foreach ($k in $key, $LALT, $CTRL) { [K]::Up($k) }
+}
 $results = @()
 function Check([string]$name, [bool]$ok, [string]$detail) {
   $script:results += [pscustomobject]@{ Test = $name; Pass = $ok; Detail = $detail }
   Write-Host ("{0} {1}: {2}" -f ($(if ($ok) { "PASS" } else { "FAIL" })), $name, $detail)
 }
 
+if ($Only -in "all", "short") {
 # 1. Push-to-talk, self-correction, clipboard preservation.
 Set-Clipboard -Value "user's precious clipboard"
 Focus-Box; $box.Text = ""
@@ -77,6 +88,9 @@ Check "push-to-talk inserts text" ($got.Length -gt 10) "$got  (release->text ${l
 Check "self-correction resolved" ($got -match "Wednesday" -and $got -notmatch "Tuesday") $got
 Pump 600
 Check "clipboard restored" ((Get-Clipboard) -eq "user's precious clipboard") (Get-Clipboard)
+# Must be this dictation, also with history off (then an older saved one is the wrong answer).
+$box.Text = ""; Shortcut 0x52; $got = WaitText ""; Pump 600
+Check "Ctrl+Alt+R pastes the exact words" ($got -match "Tuesday" -and $got -match "Wednesday") $got
 
 # 2. Hands-free: quick tap, speak, auto-stop on silence.
 Focus-Box; $box.Text = ""
@@ -109,10 +123,48 @@ Focus-Box; $box.Text = ""
 Pump 200; Assert-Focus; [K]::Up($RALT)
 $got = WaitText ""
 Check "spoken math rendered" ($got.Contains([string][char]0x00B2)) $got
+}
 
+if ($Only -in "all", "long") {
+# 6. Long dictation (D22, D23), then its exact words (D24). Audio: gen-bench-audio.ps1 -Cases bench\long.json
+function Squash([string]$s) { ($s -replace '\s+', ' ').Trim() }
+Focus-Box; $box.Text = ""
+[K]::Down($RALT); Pump 400
+$play = Start-Process $player -ArgumentList "`"$Audio\l06-embedded-instructions.wav`"", "`"$Out`"" -PassThru -WindowStyle Hidden
+while (-not $play.HasExited) {
+  if ([K]::GetForegroundWindow() -ne $form.Handle) { $play.Kill() }
+  Assert-Focus; Pump 100
+}
+Pump 300; Assert-Focus; [K]::Up($RALT); $t0 = Get-Date
+Pump 700; Shortcut 0x52   # Ctrl+Alt+R while the dictation is still being processed: must paste nothing
+while ($box.Text -eq "" -and ((Get-Date) - $t0).TotalSeconds -lt 40) {
+  # The paste comes seconds later: if focus moved, stop the app before it lands somewhere else.
+  if ([K]::GetForegroundWindow() -ne $form.Handle) {
+    Get-Process voxora -ErrorAction SilentlyContinue | Stop-Process -Force
+    $form.Close(); throw "Test window lost focus while waiting for the paste; stopped Voxora, aborting."
+  }
+  Pump 50
+}
+$lat = [int]((Get-Date) - $t0).TotalMilliseconds; Pump 2500; $final = $box.Text
+$words = ($final -split '\s+').Count
+$lost = @("Australia", "First World War", "200 words", "bullet points", "four sections|4 sections",
+  "19:?15", "19:?17",   # Whisper hears the synthetic voice's "1915" as a time
+ 
+  "French", "The Summer Before the Storm", "Ravi", "14th", "midnight", "Saturday", "what you need from me") |
+  Where-Object { $final -notmatch $_ }
+Check "long dictation keeps every point" ($final -and -not $lost) "$words words, ${lat} ms; missing: $($lost -join ', ')"
+Check "shortcut while processing pastes nothing extra" ([regex]::Matches($final, "Ravi").Count -eq 1) "'Ravi' x$([regex]::Matches($final, 'Ravi').Count)"
+$box.Text = ""; Shortcut 0x52; $exact = WaitText ""; Pump 600
+Check "Ctrl+Alt+R pastes the exact words of a long dictation" ($exact -match "Ravi" -and $exact -match "I mean" -and (Squash $exact) -ne (Squash $final)) "$(($exact -split '\s+').Count) words"
+$box.Text = ""; Shortcut 0x56; $again = WaitText ""; Pump 600
+Check "Ctrl+Alt+V pastes the final text" ((Squash $again) -eq (Squash $final)) "$(($again -split '\s+').Count) words"
+Write-Host "--- final`n$final`n--- exact`n$exact"
+}
 $form.Close()
 
-# 6. Voxora's own window (D15): Windows hides key-downs aimed at it from the hook, so the window
+if ($Only -in "all", "window") {
+
+# 7. Voxora's own window (D15): Windows hides key-downs aimed at it from the hook, so the window
 # forwards them. Dictate into the Home "Try it" box, then check Alt is not left stuck down.
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type @"
@@ -152,6 +204,7 @@ else {
     Check "dictate into Voxora's own window" ($got -match "Wednesday") $got
     Check "Alt not left stuck down" (-not ([M]::GetAsyncKeyState(0x12) -lt 0)) "after a press in Voxora's window"
   }
+}
 }
 
 $failed = @($results | Where-Object { -not $_.Pass }).Count

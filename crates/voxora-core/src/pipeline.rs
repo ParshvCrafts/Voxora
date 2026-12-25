@@ -168,15 +168,21 @@ pub async fn process<R: Rewriter>(req: Request<'_>, llm: Option<&R>) -> Outcome 
     let rewritten = pieces.iter().any(|p| p.text.is_some());
     // A dead engine matters more than a rejected piece: report it first so it gets restarted.
     let why = whys.iter().find(|w| w.starts_with("llm error")).or(whys.first()).map(|w| w.to_string());
-    let path = match why {
+    let mut path = match why {
         None => Path::Llm,
         Some(why) if rewritten => Path::Partial { kept: whys.len(), total: pieces.len(), why },
         Some(why) => return Outcome { path: Path::Fallback(why), llm_ms, ..done(Path::Llm) },
     };
     let prose = req.profile.terminal_period;
-    let mut text = join(&chunks, &pieces, prose);
+    let mut text = join(&chunks, &pieces, prose, prose);
     if !prose {
-        text = terminal_safe(text, &det);
+        text = match terminal_safe(text, &det) {
+            Some(t) => t,
+            None => {
+                path = Path::Fallback("guard: line break added in a terminal".into());
+                det.clone()
+            }
+        };
     }
     Outcome { text, deterministic: det, path, llm_ms }
 }
@@ -217,7 +223,8 @@ async fn polish<R: Rewriter>(
         });
     }
     let why = done.iter().find_map(|p| p.why.clone());
-    Piece { text: done.iter().any(|p| p.text.is_some()).then(|| join(&parts, &done, false)), why }
+    let prose = req.profile.terminal_period;
+    Piece { text: done.iter().any(|p| p.text.is_some()).then(|| join(&parts, &done, false, prose)), why }
 }
 
 /// One model call plus the guard.
@@ -235,12 +242,14 @@ async fn rewrite<R: Rewriter>(req: &Request<'_>, llm: &R, source: &str) -> Resul
 }
 
 /// Put the pieces back together. `paragraphs`: break before a piece that opens a new topic.
-fn join(chunks: &[Chunk<'_>], pieces: &[Piece], paragraphs: bool) -> String {
+/// `sentences`: fix capitals and full stops where a rewritten piece meets a kept one; off in a
+/// terminal, where `Kubectl` is a different command.
+fn join(chunks: &[Chunk<'_>], pieces: &[Piece], paragraphs: bool, sentences: bool) -> String {
     let mut out = String::new();
     for (i, (c, p)) in chunks.iter().zip(pieces).enumerate() {
         // A run-on sentence cut in two: a rewritten side is now a full sentence, so an
         // untouched side needs its capital or full stop to match.
-        let ended = out.trim_end().ends_with(['.', '!', '?']);
+        let ended = sentences && out.trim_end().ends_with(['.', '!', '?']);
         match &p.text {
             Some(t) => out.push_str(t),
             None if ended && c.text.split(' ').next().is_some_and(|w| w.chars().all(|c| c.is_ascii_lowercase())) => {
@@ -249,7 +258,7 @@ fn join(chunks: &[Chunk<'_>], pieces: &[Piece], paragraphs: bool) -> String {
             None => out.push_str(c.text),
         }
         let Some(next) = chunks.get(i + 1) else { break };
-        if p.text.is_none() && pieces[i + 1].text.is_some() && out.ends_with(char::is_alphanumeric) {
+        if sentences && p.text.is_none() && pieces[i + 1].text.is_some() && out.ends_with(char::is_alphanumeric) {
             out.push('.');
         }
         out.push_str(if paragraphs && next.new_topic && !c.sep.contains('\n') { "\n\n" } else { c.sep });
@@ -258,13 +267,18 @@ fn join(chunks: &[Chunk<'_>], pieces: &[Piece], paragraphs: bool) -> String {
 }
 
 /// In a terminal a line break may run the command, so a rewrite must not add one, nor a final
-/// period that was not there.
-fn terminal_safe(text: String, det: &str) -> String {
-    let mut t = if det.contains('\n') { text } else { text.split_whitespace().collect::<Vec<_>>().join(" ") };
+/// period that was not there. `None`: it added breaks among spoken ones, so none can be trusted.
+fn terminal_safe(text: String, det: &str) -> Option<String> {
+    let breaks = |t: &str| t.matches('\n').count();
+    let mut t = match breaks(det) {
+        0 => text.split_whitespace().collect::<Vec<_>>().join(" "),
+        spoken if breaks(&text) > spoken => return None,
+        _ => text,
+    };
     if !det.ends_with('.') && t.ends_with('.') && !t.ends_with("..") {
         t.pop();
     }
-    t
+    Some(t)
 }
 
 #[cfg(test)]
@@ -481,6 +495,36 @@ mod tests {
         let term = process(r, Some(&Editor::new("Point", how, 0))).await.text;
         assert!(!term.contains('\n'), "{term}");
         assert_eq!(term.split_whitespace().count(), raw.replace("gonna", "x").split_whitespace().count());
+    }
+
+    #[tokio::test]
+    async fn terminals_get_no_line_break_beyond_the_spoken_ones() {
+        let d = DictMatcher::new(&Dictionary::default());
+        // One break was spoken; the model adds a second, which could run a half-written command.
+        let raw = "um please stage the files new line then uh commit them. After that push the branch";
+        let two = Fake(Ok(r#"{"text":"Please stage the files.\nThen commit them.\nAfter that, push the branch."}"#), 0);
+        let mut r = req(raw, Mode::Technical, &d);
+        r.profile.terminal_period = false;
+        let o = process(r, Some(&two)).await;
+        assert_eq!(o.deterministic.matches('\n').count(), 1, "{:?}", o.deterministic);
+        assert_eq!(o.text, o.deterministic);
+        assert!(matches!(o.path, Path::Fallback(_)), "{:?}", o.path);
+    }
+
+    #[test]
+    fn a_kept_command_is_not_recapitalized_in_a_terminal() {
+        let chunks = [
+            Chunk { text: "um list the pods", sep: " ", new_topic: false },
+            Chunk { text: "kubectl get pods", sep: " ", new_topic: false },
+            Chunk { text: "um and then stop", sep: "", new_topic: false },
+        ];
+        let pieces = [
+            Piece { text: Some("List the pods.".into()), why: None },
+            Piece { text: None, why: None },
+            Piece { text: Some("And then stop.".into()), why: None },
+        ];
+        assert_eq!(join(&chunks, &pieces, false, false), "List the pods. kubectl get pods And then stop.");
+        assert_eq!(join(&chunks, &pieces, false, true), "List the pods. Kubectl get pods. And then stop.");
     }
 
     #[tokio::test]
