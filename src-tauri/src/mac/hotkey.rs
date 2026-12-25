@@ -20,6 +20,8 @@ use core_graphics::event::{
     CallbackResult, EventField,
 };
 
+use voxora_core::settings::HotkeySettings;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotkeyEvent {
     Down { at_ms: u64 },
@@ -27,6 +29,7 @@ pub enum HotkeyEvent {
     Escape,
     CycleMode,
     Repaste,
+    PasteExact,
 }
 
 struct TapState {
@@ -34,6 +37,7 @@ struct TapState {
     dictation: AtomicU32,
     cycle: AtomicU32,
     repaste: AtomicU32,
+    exact: AtomicU32,
     held: AtomicBool,
     recording: AtomicBool,
     paused: AtomicBool,
@@ -141,12 +145,13 @@ pub fn permission_problem() -> Option<&'static str> {
     )
 }
 
-pub fn install(sink: impl Fn(HotkeyEvent) + Send + Sync + 'static, dictation_key: &str, cycle: char, repaste: char) {
+pub fn install(sink: impl Fn(HotkeyEvent) + Send + Sync + 'static, keys: &HotkeySettings) {
     let state = TapState {
         sink: Box::new(sink),
-        dictation: AtomicU32::new(vk_for(dictation_key)),
-        cycle: AtomicU32::new(letter_code(cycle)),
-        repaste: AtomicU32::new(letter_code(repaste)),
+        dictation: AtomicU32::new(vk_for(&keys.dictation_key)),
+        cycle: AtomicU32::new(letter_code(keys.cycle_mode_key)),
+        repaste: AtomicU32::new(letter_code(keys.repaste_key)),
+        exact: AtomicU32::new(letter_code(keys.exact_key)),
         held: AtomicBool::new(false),
         recording: AtomicBool::new(false),
         paused: AtomicBool::new(false),
@@ -253,15 +258,18 @@ fn handle(s: &TapState, ty: CGEventType, e: &CGEvent) {
             (s.sink)(HotkeyEvent::CycleMode);
         } else if code == s.repaste.load(Ordering::Relaxed) {
             (s.sink)(HotkeyEvent::Repaste);
+        } else if code == s.exact.load(Ordering::Relaxed) {
+            (s.sink)(HotkeyEvent::PasteExact);
         }
     }
 }
 
-pub fn configure(dictation_key: &str, cycle: char, repaste: char) {
+pub fn configure(keys: &HotkeySettings) {
     if let Some(s) = STATE.get() {
-        s.dictation.store(vk_for(dictation_key), Ordering::Relaxed);
-        s.cycle.store(letter_code(cycle), Ordering::Relaxed);
-        s.repaste.store(letter_code(repaste), Ordering::Relaxed);
+        s.dictation.store(vk_for(&keys.dictation_key), Ordering::Relaxed);
+        s.cycle.store(letter_code(keys.cycle_mode_key), Ordering::Relaxed);
+        s.repaste.store(letter_code(keys.repaste_key), Ordering::Relaxed);
+        s.exact.store(letter_code(keys.exact_key), Ordering::Relaxed);
     }
 }
 
@@ -293,5 +301,6 @@ mod tests {
         assert_eq!(vk_for("CapsLock"), 61, "keys macOS lacks fall back to Right Option");
         assert_eq!(letter_code('M'), 46);
         assert_eq!(letter_code('v'), 9);
+        assert_eq!(letter_code('R'), 15);
     }
 }

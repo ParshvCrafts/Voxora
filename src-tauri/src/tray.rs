@@ -49,6 +49,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &MenuItem::with_id(app, "open", "Open Voxora", true, None::<&str>)?,
             &modes,
             &MenuItem::with_id(app, "repaste", "Paste last dictation", true, None::<&str>)?,
+            &MenuItem::with_id(app, "exact", "Paste exact words of last dictation", true, None::<&str>)?,
             &MenuItem::with_id(app, "retry", "Retry failed recording", engine.has_failed_audio(), None::<&str>)?,
             &sep()?,
             &CheckMenuItem::with_id(app, "pause", "Pause dictation", true, st.paused, None::<&str>)?,
@@ -107,7 +108,10 @@ fn on_menu(app: &AppHandle, id: &str) {
             refresh(app);
         }
         "repaste" => {
-            tauri::async_runtime::spawn(async move { engine.repaste_last().await });
+            tauri::async_runtime::spawn(async move { engine.repaste_last(false).await });
+        }
+        "exact" => {
+            tauri::async_runtime::spawn(async move { engine.repaste_last(true).await });
         }
         "retry" => {
             tauri::async_runtime::spawn(async move { engine.retry_failed().await });

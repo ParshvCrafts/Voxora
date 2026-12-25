@@ -314,7 +314,8 @@ impl Engine {
             Msg::Hotkey(HotkeyEvent::Up { at_ms }) => Input::Up { at_ms },
             Msg::Hotkey(HotkeyEvent::Escape) => Input::Cancel,
             Msg::Hotkey(HotkeyEvent::CycleMode) => return self.cycle_mode(),
-            Msg::Hotkey(HotkeyEvent::Repaste) => return self.repaste_last().await,
+            Msg::Hotkey(HotkeyEvent::Repaste) => return self.repaste_last(false).await,
+            Msg::Hotkey(HotkeyEvent::PasteExact) => return self.repaste_last(true).await,
             Msg::Audio(audio::Event::Silence) => Input::Silence,
             Msg::Audio(audio::Event::Level(l)) => {
                 let _ = self.app.emit_to("overlay", "level", l);
@@ -541,21 +542,33 @@ impl Engine {
             use_llm.then_some(&llm),
         )
         .await;
-        if let Path::Fallback(why) = &outcome.path {
+        if let Some(why) = outcome.path.problem() {
             // Guard messages quote the user's words; logs keep only the kind (history has the text).
-            let kind = if why.starts_with("guard") { "guard rejected the rewrite" } else { why.as_str() };
-            tracing::warn!("rewrite fallback: {kind}");
+            let kind = if why.starts_with("guard") { "guard rejected the rewrite" } else { why };
+            let part = if let Path::Partial { kept, total, .. } = &outcome.path {
+                format!(" for {kept} of {total} parts")
+            } else {
+                String::new()
+            };
+            tracing::warn!("rewrite fallback{part}: {kind}");
             if why.starts_with("llm error") || why.starts_with("timeout") {
                 self.heal_llm();
             }
         }
         let note = match &outcome.path {
-            Path::Fallback(w) => Some(w.as_str()),
+            Path::Fallback(w) => Some(w.clone()),
+            Path::Partial { kept, total, why } => Some(format!("{kept} of {total} parts kept as spoken ({why})")),
             _ => None,
         };
         if let Some(id) = id {
             let _ = self.store(|st| {
-                st.set_final(id, &outcome.text, outcome.path == Path::Llm, outcome.llm_ms.map(|m| m as i64), note)
+                st.set_final(
+                    id,
+                    &outcome.text,
+                    outcome.path.used_llm(),
+                    outcome.llm_ms.map(|m| m as i64),
+                    note.as_deref(),
+                )
             });
         }
 
@@ -652,7 +665,8 @@ impl Engine {
         crate::tray::refresh(&self.app);
     }
 
-    pub async fn repaste_last(self: &Arc<Self>) {
+    /// `exact`: the words as transcribed, before rules and AI.
+    pub async fn repaste_last(self: &Arc<Self>, exact: bool) {
         let Some(last) = self.store(|st| st.last()).ok().flatten() else {
             self.overlay("notice", Some("Nothing to paste yet".into()), false);
             return self.overlay_hide_after(1200);
@@ -660,7 +674,8 @@ impl Engine {
         let s = self.settings();
         let ctx = target::foreground().ctx;
         let profile = resolve(&ctx, &s.app_rules, s.mode, s.auto_context);
-        let (status, _, _) = self.insert(last.best_text(), &ctx, profile, &s).await;
+        let (status, _, _) =
+            self.insert(if exact { &last.raw_text } else { last.best_text() }, &ctx, profile, &s).await;
         if status != RowStatus::Inserted {
             self.overlay("notice", Some(format!("Copied. Paste it with {PASTE_KEYS}.")), false);
             self.overlay_hide_after(2500);
@@ -710,7 +725,7 @@ impl Engine {
         let old = self.settings();
         settings::save(&self.paths.settings, &new).map_err(|e| format!("could not save settings: {e}"))?;
         *self.dict.write().unwrap() = Arc::new(DictMatcher::new(&new.dictionary));
-        hotkey::configure(&new.hotkey.dictation_key, new.hotkey.cycle_mode_key, new.hotkey.repaste_key);
+        hotkey::configure(&new.hotkey);
         // Only the threshold: resetting the gesture mid-dictation would orphan the recording
         // (mic left open, key release ignored).
         self.gesture.lock().unwrap().hold_threshold_ms = new.hotkey.hold_threshold_ms;
@@ -1102,6 +1117,10 @@ fn asr_sidecar(p: &Paths, s: &Settings, gpu: bool) -> Sidecar {
 }
 
 fn llm_sidecar(p: &Paths, s: &Settings, gpu: bool) -> Sidecar {
+    // Long dictations are rewritten in pieces, several at once (D22). The context is shared
+    // between slots, so a large dictionary in the prompt still fits. On a CPU the slots would
+    // only slow each other down.
+    let (slots, context) = if gpu { (pipeline::PARALLEL, 8192) } else { (1, 4096) };
     let args = vec![
         "-m".into(),
         p.models.join(&s.llm.model).display().to_string(),
@@ -1112,9 +1131,10 @@ fn llm_sidecar(p: &Paths, s: &Settings, gpu: bool) -> Sidecar {
         "-ngl".into(),
         if gpu { "99".into() } else { "0".into() },
         "-c".into(),
-        "4096".into(),
+        context.to_string(),
         "-np".into(),
-        "1".into(),
+        slots.to_string(),
+        "-kvu".into(),
         "--jinja".into(),
         "-fa".into(),
         "on".into(),
@@ -1152,11 +1172,12 @@ fn validate(s: &Settings) -> Result<(), String> {
     if !s.llm.managed && !(s.llm.endpoint.starts_with("http://") || s.llm.endpoint.starts_with("https://")) {
         return Err("LLM endpoint must be an http(s) URL".into());
     }
-    if !s.hotkey.cycle_mode_key.is_ascii_alphanumeric() || !s.hotkey.repaste_key.is_ascii_alphanumeric() {
+    let letters = [s.hotkey.cycle_mode_key, s.hotkey.repaste_key, s.hotkey.exact_key];
+    if !letters.iter().all(char::is_ascii_alphanumeric) {
         return Err("Shortcut keys must be a letter or digit".into());
     }
-    if s.hotkey.cycle_mode_key.eq_ignore_ascii_case(&s.hotkey.repaste_key) {
-        return Err("The mode and re-paste shortcuts need different letters".into());
+    if (1..letters.len()).any(|i| letters[..i].iter().any(|c| c.eq_ignore_ascii_case(&letters[i]))) {
+        return Err("The three shortcuts need different letters".into());
     }
     if !(10..=3600).contains(&s.audio.max_recording_secs) {
         return Err("Maximum recording length must be between 10 and 3600 seconds".into());

@@ -50,8 +50,14 @@ sources and where they are ahead: [docs/COMPARISON.md](docs/COMPARISON.md).
   "first, ... second, ..." turning into a numbered list.
 - **AI cleanup that can't change your facts.** A local LLM removes fillers and resolves
   self-corrections, then an invariant guard rejects any rewrite that adds or drops a number or
-  identifier, introduces a name you never said, or answers your question instead of
-  transcribing it. Rejected rewrites fall back to the rule-based text.
+  identifier, introduces a name you never said, drops a clause or a "not", or answers your
+  question instead of transcribing it. Rejected parts keep your own words.
+- **Made for long dictation.** Minutes of speech are transcribed and cleaned up in small parts, so
+  the model edits instead of summarizing: on 8 dictations of 258 to 743 words it kept
+  [341 of 342 facts](docs/BENCHMARKS.md).
+- **Your exact words, always.** History has the final text and the exact transcript side by side.
+  Copy either one, or both with labels for an AI assistant, or press Ctrl+Alt+R to paste the exact
+  words of the last dictation.
 - **Nothing gets lost.** Every transcript is saved to SQLite before it is pasted (unless you turn
   history off). Your clipboard
   (text or image) comes back after the paste. If the target blocks synthetic keystrokes (admin
@@ -153,6 +159,7 @@ Settings. Closing the window keeps it running in the tray; **Settings > Quit Vox
 | Esc | Esc | Cancel while listening |
 | Ctrl+Alt+M | Control+Option+M | Switch mode |
 | Ctrl+Alt+V | Control+Option+V | Paste the last dictation again |
+| Ctrl+Alt+R | Control+Option+R | Paste the exact words of the last dictation, before cleanup |
 | Ctrl+Z | Command+Z | The target app's own undo removes a paste (Voxora adds no undo of its own) |
 
 ### Updating

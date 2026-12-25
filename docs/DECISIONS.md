@@ -207,3 +207,43 @@ clickable the overlay drops `WS_EX_TRANSPARENT` only while the card is up (`WS_E
 stays), and if a click still gives the overlay focus, focus is handed back to the target window,
 because the paste goes wherever focus is. macOS keeps the overlay click-through (clicking a plain
 NSWindow activates the app), so the card has no X there.
+
+## D22: Long dictations are edited in pieces, and the guard rejects summaries (2026-12-25)
+Owner report: the rewrite sometimes drops context. Measured on 845 real dictations: 0 of 33 over
+300 words were rewritten at all (length cap or timeout), and of 288 rewritten ones over 50 words,
+30 had lost more than 20% of their distinct content words. Causes: the prompt never said "do not
+summarize"; the guard's only length rule was "at least 40%"; and any "instead" or "actually"
+anywhere switched off the check for dropped numbers and names.
+**Options:** (a) new prompt, one pass; (b) pieces of about 80 words, four at a time; (c) pieces
+rewritten while recording. **Decision (owner):** (b), same order, paragraphs added. On 24 real
+dictations of 150 to 713 words, the worst content-word loss was 77% for the old prompt in one pass,
+100% (one failed outright) for (a), and 8% for (b).
+How: `chunk.rs` splits at sentence ends, prefers topic changes, and keeps a correction with what it
+corrects. Each piece has its own guard check; a rejected piece is retried once in halves, then kept
+as spoken, and History says how many were kept. The guard now also rejects lost clauses, too many
+lost words and flipped negations, and a correction excuses only what is next to it. llama-server
+runs 4 slots with a shared 8192-token context on the GPU (about 3.2 GB of VRAM, model included).
+Line breaks from the rewrite are removed for terminals, where they could run a command.
+**Trade-off:** over 300 words the paste waits about 3 to 7 s, capped at 20 s, instead of being
+instant and unedited; on a CPU it can reach the cap. A correction that refers to an earlier piece
+keeps both versions, because losing nothing beats guessing. Reordering ideas was rejected: it needs
+the whole text in one pass, which is where the model loses details.
+
+## D23: Whisper gets long recordings in parts, cut at pauses (2026-12-25)
+Found by the long speech benchmark: on minutes of audio, whisper-server feeds each 30 s window the
+text of the previous one, so one decoding loop ("a little bit more about it, a little bit more...")
+spread and swallowed up to 20% of the speech after it. The saved raw text was damaged too, so nothing
+later could repair it. Tried on the two worst clips (word error rate): as before 34% / 23%, context
+off 6% / 5%, glossary carried 1% / 6%, one request per part 1% / 1%. **Decision:** `WhisperClient`
+cuts recordings over 28 s at the quietest 200 ms between 18 and 28 s. All 8 clips: 11.6% to 1.1%,
+P50 3.7 s to 2.9 s. If one part fails, the whole transcription fails and is retried, so a text with
+a hole is never pasted. The loop filter now also catches repeated sentences (up to 25 words).
+**Trade-off:** Whisper no longer sees the previous sentence at a cut, so casing or punctuation can
+differ there.
+
+## D24: Exact words are one click or one shortcut away (2026-12-25)
+The raw transcript was always saved, but only as a small note in History. Now each entry has a
+Final / Exact words switch, "Copy both" (labelled for an AI assistant), a tray item, and Ctrl+Alt+R
+to paste the exact words of the last dictation. "Exact" means what the speech recognizer returned,
+minus noise tags and decoding loops, before rules and AI; Whisper itself leaves out some "um"s.
+Rejected: always pasting both, which doubles the text in every app.

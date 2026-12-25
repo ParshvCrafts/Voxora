@@ -1,9 +1,10 @@
 //! Voxora core: everything between "audio became text" and "text is ready to paste".
 //!
-//! Text stages are pure and synchronous ([`normalize`], [`math`], [`guard`], [`asr_filter`]);
+//! Text stages are pure and synchronous ([`normalize`], [`chunk`], [`math`], [`guard`], [`asr_filter`]);
 //! [`store`] and [`settings`] own persistence. Nothing here depends on Win32 or Tauri.
 
 pub mod asr_filter;
+pub mod chunk;
 pub mod context;
 pub mod engines;
 pub mod gesture;

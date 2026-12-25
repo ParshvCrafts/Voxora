@@ -15,7 +15,7 @@ export interface AppRule {
 }
 
 export interface Settings {
-  hotkey: { dictation_key: string; hold_threshold_ms: number; cycle_mode_key: string; repaste_key: string };
+  hotkey: { dictation_key: string; hold_threshold_ms: number; cycle_mode_key: string; repaste_key: string; exact_key: string };
   mode: Mode;
   auto_context: boolean;
   app_rules: AppRule[];
@@ -55,6 +55,10 @@ export interface Dictation {
   inject_ms: number | null;
   total_ms: number | null;
 }
+
+/** Both versions, labelled so an assistant can tell the edit from the source. */
+export const bothVersions = (d: Dictation) =>
+  `Cleaned-up text:\n${d.final_text ?? d.raw_text}\n\nExact words as transcribed:\n${d.raw_text}`;
 
 export interface Status {
   asr: string;

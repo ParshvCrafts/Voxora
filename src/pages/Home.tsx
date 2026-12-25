@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Pause, Play } from "lucide-react";
 import { useApp } from "../App";
+import { DictationBody } from "../components/DictationBody";
 import { EngineStatus, Item, Keys, Section } from "../components/ui";
 import { api, IS_MAC, keyLabel, MOD, MODES, modeLabel, on, type Dictation, type Stats } from "../lib/api";
 
@@ -138,6 +139,9 @@ export default function Home({ go }: { go: (page: string) => void }) {
         <Item name="Paste the last dictation again" help="For apps that missed the paste.">
           <Keys keys={[MOD.ctrl, MOD.alt, settings.hotkey.repaste_key]} />
         </Item>
+        <Item name="Paste your exact words" help="The last dictation as you said it, before any cleanup.">
+          <Keys keys={[MOD.ctrl, MOD.alt, settings.hotkey.exact_key]} />
+        </Item>
         <Item name="Undo an insertion" help="Works in the app you dictated into.">
           <Keys keys={[IS_MAC ? "Command" : "Ctrl", "Z"]} />
         </Item>
@@ -164,7 +168,7 @@ export default function Home({ go }: { go: (page: string) => void }) {
                 <span>{new Date(d.created_ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>
                 {d.total_ms != null && <span>{fmtMs(d.total_ms)}</span>}
               </div>
-              <div className="text">{d.final_text ?? d.raw_text}</div>
+              <DictationBody d={d} />
             </div>
           ))
         )}

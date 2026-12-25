@@ -94,6 +94,16 @@ export default function SettingsPage() {
             style={{ width: 56, textAlign: "center" }}
           />
         </Item>
+        <Item name="Paste exact words" help={`${MOD.ctrl} + ${MOD.alt} + this letter. Your last dictation before any cleanup.`}>
+          <input
+            className="input mono"
+            aria-label="Paste exact words letter"
+            maxLength={1}
+            value={s.hotkey.exact_key}
+            onChange={(e) => e.target.value && update((x) => (x.hotkey.exact_key = letter(e.target.value)))}
+            style={{ width: 56, textAlign: "center" }}
+          />
+        </Item>
       </Section>
 
       <Section title="Microphone">

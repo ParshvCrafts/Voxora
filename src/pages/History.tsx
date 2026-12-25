@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Copy, RotateCcw, Search, Trash2 } from "lucide-react";
 import { useApp } from "../App";
+import { DictationBody } from "../components/DictationBody";
 import { PageHead } from "../components/ui";
 import { api, MODES, modeLabel, on, type Dictation, type Mode } from "../lib/api";
 
@@ -74,7 +75,7 @@ export default function History() {
     <div className="page">
       <div className="row between" style={{ alignItems: "flex-end" }}>
         <PageHead title="History">
-          Every dictation is saved before it is pasted, so nothing is lost if an app misses it.
+          Every dictation is saved before it is pasted, with your exact words next to the final text.
         </PageHead>
         <button
           className="btn danger"
@@ -93,8 +94,6 @@ export default function History() {
       <div className="group">
         {rows.length === 0 && <div className="empty">{q ? "No matches." : "No dictations yet."}</div>}
         {rows.map((d) => {
-          const text = d.final_text ?? d.raw_text;
-          const edited = d.final_text != null && d.final_text !== d.raw_text;
           return (
             <div className="entry" key={d.id}>
               <div className="meta">
@@ -113,28 +112,24 @@ export default function History() {
                   <span title={`Speech ${d.asr_ms} ms${d.llm_ms != null ? `, rewrite ${d.llm_ms} ms` : ""}`}>{d.total_ms} ms</span>
                 )}
               </div>
-              <div className="text">{text}</div>
-              {edited && <div className="note">You said: {d.raw_text}</div>}
-              {d.error && <div className="note warn">{d.error}</div>}
-              {rerun[d.id] && (
-                <div className="note">
-                  {rerun[d.id]}
-                  <div style={{ marginTop: 8 }}>
-                    <button className="btn plain" onClick={() => copy(rerun[d.id])}>
-                      <Copy size={14} /> Copy this version
-                    </button>
-                  </div>
-                </div>
-              )}
-              <div className="actions">
-                <button className="btn plain" onClick={() => copy(text)}>
-                  <Copy size={15} /> Copy
-                </button>
-                {edited && (
-                  <button className="btn plain" onClick={() => copy(d.raw_text)}>
-                    Copy what I said
-                  </button>
-                )}
+              <DictationBody
+                d={d}
+                notes={
+                  <>
+                    {d.error && <div className="note warn">{d.error}</div>}
+                    {rerun[d.id] && (
+                      <div className="note">
+                        {rerun[d.id]}
+                        <div style={{ marginTop: 8 }}>
+                          <button className="btn plain" onClick={() => copy(rerun[d.id])}>
+                            <Copy size={14} /> Copy this version
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                }
+              >
                 <label className="btn plain">
                   <RotateCcw size={15} />
                   <select
@@ -155,7 +150,7 @@ export default function History() {
                 <button className="btn plain icon" onClick={() => remove(d.id)} aria-label="Delete" title="Delete">
                   <Trash2 size={15} />
                 </button>
-              </div>
+              </DictationBody>
             </div>
           );
         })}

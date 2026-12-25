@@ -85,7 +85,7 @@ impl DictMatcher {
 }
 
 /// "LangGraph" → "Lang Graph", "FastAPI" → "Fast API", "NumPy" → "Num Py", "BM25" → "BM25".
-fn split_compound(term: &str) -> String {
+pub(crate) fn split_compound(term: &str) -> String {
     let chars: Vec<char> = term.chars().collect();
     let mut s = String::new();
     for (i, &c) in chars.iter().enumerate() {
@@ -154,7 +154,7 @@ static QUOTE_CMD: LazyLock<Regex> = LazyLock::new(|| {
 static TRAILING_PERIOD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i),\s*period[.!]?\s*$").unwrap());
 /// Discourse openers that carry no content: "So basically, I was thinking" → "I was thinking".
 static OPENER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(^|[.!?]\s+)(?:so,?\s+basically|basically|so),\s*|(^|[.!?]\s+)so basically\s+").unwrap()
+    Regex::new(r"(?i)(^|[.!?]\s+)(?:(?:so,?\s+basically|basically|so),\s*|so basically\s+)([a-z][\w.]*)?").unwrap()
 });
 static R_SQUARED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[Rr][- ]squared\b").unwrap());
 /// "p less than 0.001" → "p < 0.001". Single-letter variables only, never "a" or "I".
@@ -199,7 +199,14 @@ pub fn normalize(raw: &str, dict: &DictMatcher, opts: NormalizeOptions) -> Strin
         s = NEW_PARAGRAPH.replace_all(&s, ".\n\n").into_owned();
         s = NEW_LINE.replace_all(&s, "\n").into_owned();
     }
-    s = OPENER.replace_all(&s, "$1$2").into_owned();
+    s = OPENER
+        .replace_all(&s, |c: &regex::Captures| {
+            let next = c.get(2).map_or("", |m| m.as_str());
+            // The word after the opener now starts the sentence; leave `load_config` alone.
+            let plain = next.trim_end_matches('.').chars().all(|c| c.is_ascii_lowercase());
+            format!("{}{}", &c[1], if plain { upper_first(next) } else { next.to_string() })
+        })
+        .into_owned();
     s = R_SQUARED.replace_all(&s, "R²").into_owned();
     s = COMPARISON
         .replace_all(&s, |c: &regex::Captures| {
@@ -241,7 +248,7 @@ pub fn normalize(raw: &str, dict: &DictMatcher, opts: NormalizeOptions) -> Strin
     }
 }
 
-fn upper_first(s: &str) -> String {
+pub(crate) fn upper_first(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
@@ -361,7 +368,7 @@ static UPPER_EXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([\w-]+)\.([
 
 /// Fix what Whisper does to written paths: `https:\api.example.com/v1\users` (mixed slashes),
 /// `c:\temp` (lowercase drive), `out.JSON` (the dictionary uppercased an extension).
-fn repair_paths(s: &str) -> String {
+pub(crate) fn repair_paths(s: &str) -> String {
     let s = URL_START.replace_all(s, |c: &regex::Captures| {
         let rest = c[2].replace('\\', "/");
         let (host, path) = rest.split_once('/').map_or((rest.as_str(), None), |(h, p)| (h, Some(p)));
@@ -775,6 +782,15 @@ mod tests {
         assert_eq!(run(Mode::Clean, "git status"), "Git status");
         assert_eq!(run(Mode::Technical, "x squared plus y squared"), "x² + y²");
         assert_eq!(run(Mode::Math, "sigma from i equals 1 to n of x sub i"), r"\sum_{i=1}^{n} x_i");
+    }
+
+    #[test]
+    fn dropping_an_opener_leaves_a_capital() {
+        assert_eq!(run(Mode::Clean, "It saves no data. So basically nothing."), "It saves no data. Nothing.");
+        assert_eq!(
+            run(Mode::Clean, "It works. So, we ship it. So, load_config is fine."),
+            "It works. We ship it. load_config is fine."
+        );
     }
 
     #[test]

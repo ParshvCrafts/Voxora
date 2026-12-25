@@ -87,11 +87,19 @@ pub struct HotkeySettings {
     pub cycle_mode_key: char,
     /// Ctrl+Alt+<key> re-pastes the last dictation.
     pub repaste_key: char,
+    /// Ctrl+Alt+<key> pastes the exact words of the last dictation, before rules and AI.
+    pub exact_key: char,
 }
 
 impl Default for HotkeySettings {
     fn default() -> Self {
-        Self { dictation_key: "RightAlt".into(), hold_threshold_ms: 250, cycle_mode_key: 'M', repaste_key: 'V' }
+        Self {
+            dictation_key: "RightAlt".into(),
+            hold_threshold_ms: 250,
+            cycle_mode_key: 'M',
+            repaste_key: 'V',
+            exact_key: 'R',
+        }
     }
 }
 
@@ -232,9 +240,20 @@ pub fn load(path: &Path) -> LoadOutcome {
     };
     // Editors like older Notepad / PowerShell 5 write a UTF-8 BOM, which serde_json rejects.
     match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
-        Ok(s) => LoadOutcome::Loaded(s),
+        Ok(s) => LoadOutcome::Loaded(free_exact_key(s)),
         Err(e) => recover(path, e.to_string()),
     }
+}
+
+/// `exact_key` is newer than the other two shortcuts: if an older file already uses its default
+/// letter, move it instead of leaving two shortcuts on one key.
+fn free_exact_key(mut s: Settings) -> Settings {
+    let k = &mut s.hotkey;
+    let taken = [k.cycle_mode_key.to_ascii_uppercase(), k.repaste_key.to_ascii_uppercase()];
+    if taken.contains(&k.exact_key.to_ascii_uppercase()) {
+        k.exact_key = ['R', 'E', 'W'].into_iter().find(|c| !taken.contains(c)).expect("two of three can be taken");
+    }
+    s
 }
 
 fn recover(path: &Path, error: String) -> LoadOutcome {
@@ -270,6 +289,20 @@ mod tests {
         std::fs::write(&p, r#"{"mode":"concise","llm":{"timeout_ms":900}}"#).unwrap();
         let s = load(&p).settings();
         assert_eq!((s.mode, s.llm.timeout_ms, s.llm.port), (Mode::Concise, 900, 18080));
+    }
+
+    #[test]
+    fn exact_key_moves_aside_for_a_shortcut_the_user_already_chose() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        for (json, want) in [
+            (r#"{"hotkey":{"cycle_mode_key":"M"}}"#, 'R'),
+            (r#"{"hotkey":{"repaste_key":"r"}}"#, 'E'),
+            (r#"{"hotkey":{"cycle_mode_key":"R","repaste_key":"E"}}"#, 'W'),
+        ] {
+            std::fs::write(&p, json).unwrap();
+            assert_eq!(load(&p).settings().hotkey.exact_key, want, "{json}");
+        }
     }
 
     #[test]

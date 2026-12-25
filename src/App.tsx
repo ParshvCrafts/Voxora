@@ -99,6 +99,7 @@ export default function App() {
             <button
               key={p.id}
               className={`nav ${page === p.id ? "active" : ""}`}
+              aria-label={p.label}
               aria-current={page === p.id ? "page" : undefined}
               onClick={() => setPage(p.id)}
             >

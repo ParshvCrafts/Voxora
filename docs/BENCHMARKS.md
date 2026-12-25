@@ -71,6 +71,32 @@ cargo run --release --bin bench_eval -- --cases bench/golden.json --runs 3      
 cargo run --release --bin bench_eval -- --cases bench/golden.json --audio bench/audio --runs 3  # speech
 ```
 
+### Long set: 8 dictations of 258 to 743 words (`bench/long.json`)
+
+People dictate for minutes, so these are fictional multi-minute dictations: feature requests, a bug
+report, an essay brainstorm, a meeting recap with corrections, speech with no punctuation, and text
+full of instructions the model must not follow. Each lists the facts that must survive (342 in
+total: names, numbers, reasons, doubts, "do not"s). The reports show what was said next to what
+would be pasted.
+
+| Input | Rewritten | Facts kept | WER | ASR P50 / P95 | Rewrite P50 / P95 |
+|---|---|---|---|---|---|
+| Reference text, before D22 | 1/8 | 342/342 (7 pasted unedited) | | | |
+| Reference text, now ([report](../bench/results/long-text.md)) | **8/8** | **341/342** | | | 4.3 / 6.6 s |
+| Speech, before D23 | 8/8 | 308/342 | 11.6% | 3.7 / 6.0 s | 4.5 / 7.8 s |
+| Speech, now ([report](../bench/results/long-audio.md)) | **8/8** | **332/342** | **1.1%** | 2.9 / 4.7 s | 4.3 / 6.5 s |
+
+"Speech, before D23" already has the D22 rewrite. The one fact the rewrite loses turns the quoted
+"what have you tried" into "what they have tried". The other 9 speech misses come from recognition,
+mostly spelling ("Thomas" for "Tomas"). One run per case, 2026-12-25, same machine as above.
+
+The short sets did not regress: 30/30, and 19/19 key facts. Golden exact matches went from 16 to 15:
+`g02` now keeps the speaker's "maybe", which D22 asks for.
+
+```powershell
+cargo run --release --bin bench_eval -- --cases bench/long.json --runs 1 --detail --out mine.md
+```
+
 ## 2. End-to-end in the real app (`scripts/e2e.ps1`)
 
 The release build is driven through its real code path: a scripted Right Alt press goes through

@@ -13,10 +13,11 @@ flowchart LR
   W --> F[Hallucination filter]
   F --> DB[(SQLite WAL<br/>raw text saved)]
   DB --> N[Stage 1: normalizer<br/>fillers, dictionary, math, identifiers]
-  N --> L[Stage 3: llama-server<br/>Qwen3.5-4B, JSON schema]
+  N --> C[Split into pieces<br/>of about 80 words]
+  C -- 4 at a time --> L[Stage 3: llama-server<br/>Qwen3.5-4B, JSON schema]
   L --> GU[Stage 4: invariant guard]
   GU -- ok --> I[Clipboard paste<br/>SendInput + restore]
-  GU -- violation / timeout --> I2[Stage 1 text]
+  GU -- violation / timeout --> I2[That piece as spoken]
   I2 --> I
   I --> DB2[(SQLite: final text, status, latency)]
 ```
@@ -52,14 +53,16 @@ flowchart LR
 2. **Key up / tap again / VAD silence** → close the mic (the Windows mic indicator turns off),
    FFT-resample to 16 kHz.
 3. Less than 200 ms of voiced audio → "No speech detected", nothing sent anywhere.
-4. **Transcribe** (whisper-server with its own Silero VAD and the user's glossary as the initial
+4. **Transcribe** in parts of at most 28 s, cut at pauses (D23) (whisper-server with its own Silero VAD and the user's glossary as the initial
    prompt). On failure: restart the server once and retry; if that fails, keep the audio in RAM
    for "Retry".
 5. **Persist raw text** to SQLite (WAL, `synchronous=FULL`). From here, nothing can lose it.
 6. **Rewrite**: deterministic normalizer always runs. The LLM runs only when it can add value
    (disfluencies, corrections, long utterances, or styles like Professional), under a timeout,
-   with JSON-schema constrained output. The guard rejects any candidate that adds or drops
-   numbers/identifiers, introduces proper nouns, or answers instead of rewriting.
+   with JSON-schema constrained output. Over 120 words it works in pieces (`chunk.rs`, D22). The
+   guard rejects any piece that adds or drops numbers/identifiers, introduces proper nouns, loses a
+   clause or a "not", or answers instead of rewriting; that piece is retried in halves, then kept
+   as spoken.
 7. **Insert**: if the focused window is elevated, leave text on the clipboard (UIPI would drop
    synthetic input silently). Otherwise snapshot the clipboard, paste, and restore after
    220 ms unless the clipboard sequence number changed.
@@ -68,7 +71,7 @@ flowchart LR
 
 | Failure | Behaviour |
 |---|---|
-| LLM timeout, crash, bad JSON, guard violation | Insert Stage 1 text; restart llama-server in the background |
+| LLM timeout, crash, bad JSON, guard violation | The affected pieces stay as Stage 1 text, the rest is rewritten; llama-server is restarted if unhealthy |
 | GPU out of memory at start | Relaunch the server on CPU (`-ng` / `-ngl 0`) |
 | whisper-server error mid-dictation | Restart once and retry; else keep audio for tray → Retry |
 | Elevated target / paste failure | Text stays on clipboard, pill says so, row marked `clipboard_only` |

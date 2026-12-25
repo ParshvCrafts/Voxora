@@ -16,6 +16,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
+use voxora_core::settings::HotkeySettings;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotkeyEvent {
     /// Dictation key pressed; `at_ms` is the OS event time.
@@ -28,6 +30,7 @@ pub enum HotkeyEvent {
     Escape,
     CycleMode,
     Repaste,
+    PasteExact,
 }
 
 struct HookState {
@@ -35,6 +38,7 @@ struct HookState {
     dictation_vk: AtomicU32,
     cycle_vk: AtomicU32,
     repaste_vk: AtomicU32,
+    exact_vk: AtomicU32,
     /// We swallowed the dictation key's down (so we also own its up).
     held: AtomicBool,
     /// Same for Esc while recording.
@@ -80,12 +84,13 @@ fn letter_vk(c: char) -> u32 {
 }
 
 /// Install the hook thread. Call once.
-pub fn install(sink: impl Fn(HotkeyEvent) + Send + Sync + 'static, dictation_key: &str, cycle: char, repaste: char) {
+pub fn install(sink: impl Fn(HotkeyEvent) + Send + Sync + 'static, keys: &HotkeySettings) {
     let state = HookState {
         sink: Box::new(sink),
-        dictation_vk: AtomicU32::new(vk_for(dictation_key)),
-        cycle_vk: AtomicU32::new(letter_vk(cycle)),
-        repaste_vk: AtomicU32::new(letter_vk(repaste)),
+        dictation_vk: AtomicU32::new(vk_for(&keys.dictation_key)),
+        cycle_vk: AtomicU32::new(letter_vk(keys.cycle_mode_key)),
+        repaste_vk: AtomicU32::new(letter_vk(keys.repaste_key)),
+        exact_vk: AtomicU32::new(letter_vk(keys.exact_key)),
         held: AtomicBool::new(false),
         esc_down: AtomicBool::new(false),
         recording: AtomicBool::new(false),
@@ -115,11 +120,12 @@ pub fn install(sink: impl Fn(HotkeyEvent) + Send + Sync + 'static, dictation_key
         .expect("spawn hotkey thread");
 }
 
-pub fn configure(dictation_key: &str, cycle: char, repaste: char) {
+pub fn configure(keys: &HotkeySettings) {
     if let Some(s) = STATE.get() {
-        s.dictation_vk.store(vk_for(dictation_key), Ordering::Relaxed);
-        s.cycle_vk.store(letter_vk(cycle), Ordering::Relaxed);
-        s.repaste_vk.store(letter_vk(repaste), Ordering::Relaxed);
+        s.dictation_vk.store(vk_for(&keys.dictation_key), Ordering::Relaxed);
+        s.cycle_vk.store(letter_vk(keys.cycle_mode_key), Ordering::Relaxed);
+        s.repaste_vk.store(letter_vk(keys.repaste_key), Ordering::Relaxed);
+        s.exact_vk.store(letter_vk(keys.exact_key), Ordering::Relaxed);
     }
 }
 
@@ -206,6 +212,10 @@ fn handle(s: &HookState, msg: u32, k: &KBDLLHOOKSTRUCT) -> bool {
             (s.sink)(HotkeyEvent::Repaste);
             return true;
         }
+        if k.vkCode == s.exact_vk.load(Ordering::Relaxed) {
+            (s.sink)(HotkeyEvent::PasteExact);
+            return true;
+        }
     }
     false
 }
@@ -230,6 +240,7 @@ mod tests {
             dictation_vk: AtomicU32::new(0xA5),
             cycle_vk: AtomicU32::new(0),
             repaste_vk: AtomicU32::new(0),
+            exact_vk: AtomicU32::new(0),
             held: AtomicBool::new(false),
             esc_down: AtomicBool::new(false),
             recording: AtomicBool::new(false),
@@ -260,6 +271,15 @@ mod tests {
         assert!(!handle(&s, WM_KEYUP, &key(0xA5, 1)), "lone dictation key-up must pass");
         s.recording.store(true, Ordering::Relaxed);
         assert!(!handle(&s, WM_KEYUP, &key(0x1B, 2)), "lone Esc key-up must pass");
+        assert!(SEEN.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn shortcuts_need_ctrl_and_alt() {
+        static SEEN: Mutex<Vec<HotkeyEvent>> = Mutex::new(Vec::new());
+        let s = state(|e| SEEN.lock().unwrap().push(e));
+        s.exact_vk.store(letter_vk('R'), Ordering::Relaxed);
+        assert!(!handle(&s, WM_KEYDOWN, &key(0x52, 1)), "a plain R belongs to the app");
         assert!(SEEN.lock().unwrap().is_empty());
     }
 

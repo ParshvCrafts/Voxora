@@ -4,22 +4,29 @@
 //! raw ──► Stage 1 normalize ──► fast path? ──yes──► done
 //!                                   │ no
 //!                                   ▼
-//!                     Stage 3 LLM (timeout) ──► Stage 4 guard ──ok──► done
+//!                   split into pieces, each on its own:
+//!                     Stage 3 LLM (deadline) ──► Stage 4 guard ──ok──► rewritten piece
 //!                                   │ error/timeout         │ violation
-//!                                   └──────────► Stage 1 text ◄┘
+//!                                   └───────► piece as it was ◄┘
+//!                                   ▼
+//!                               join ──► done
 //! ```
+//! A long dictation is edited in pieces because a small model summarizes long input, and so
+//! that one bad piece costs only its own polish (D22).
 
 use std::future::Future;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use futures_util::{StreamExt, stream};
 use regex::Regex;
 use serde_json::Value;
 
+use crate::chunk::{self, Chunk};
 use crate::context::Profile;
 use crate::guard;
 use crate::mode::Mode;
-use crate::normalize::{DictMatcher, NormalizeOptions, normalize, word_count};
+use crate::normalize::{DictMatcher, NormalizeOptions, normalize, repair_paths, upper_first, word_count};
 use crate::prompts;
 
 /// Anything that can turn chat messages into a reply (llama-server, Ollama, a test double).
@@ -46,8 +53,29 @@ pub enum Path {
     /// Short or already-clean utterance: LLM skipped for speed.
     FastPath,
     Llm,
+    /// Long dictation: `kept` of `total` pieces stayed as spoken (rules only); first reason why.
+    Partial {
+        kept: usize,
+        total: usize,
+        why: String,
+    },
     /// LLM tried and rejected; reason recorded for diagnostics.
     Fallback(String),
+}
+
+impl Path {
+    /// At least part of the text was rewritten.
+    pub fn used_llm(&self) -> bool {
+        matches!(self, Path::Llm | Path::Partial { .. })
+    }
+
+    /// Why some or all of the text was not rewritten.
+    pub fn problem(&self) -> Option<&str> {
+        match self {
+            Path::Partial { why, .. } | Path::Fallback(why) => Some(why),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -63,15 +91,16 @@ static DISFLUENCY: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
-/// Past this, a rewrite takes longer than anyone waits; the cleaned Stage 1 text is used as is.
-pub const LLM_MAX_WORDS: usize = 300;
+/// Pieces rewritten at the same time. The managed llama-server gets this many slots.
+pub const PARALLEL: usize = 4;
+const MAX_WAIT: Duration = Duration::from_secs(20);
 
-/// The rewrite is about as long as the input, so a fixed timeout fails every long dictation
-/// (most of the owner's real fallbacks were timeouts). `base` covers ~40 words; each word
-/// past that adds 30 ms (about 1.4 tokens at the 4B model's ~60 tokens/s), capped at 10 s.
+/// Time allowed for the whole rewrite; pieces that miss it stay as spoken. `base` covers ~40
+/// words; each word past that adds 30 ms, about twice what the 4B model needs on a laptop GPU
+/// with [`PARALLEL`] pieces in flight.
 pub fn llm_timeout(base: Duration, words: usize) -> Duration {
     let extra = Duration::from_millis(30 * words.saturating_sub(40) as u64);
-    (base + extra).min(Duration::from_secs(10)).max(base)
+    (base + extra).min(MAX_WAIT).max(base)
 }
 
 /// Would the LLM add anything? Clean-ish modes skip it for short, fluent speech.
@@ -114,37 +143,128 @@ pub async fn process<R: Rewriter>(req: Request<'_>, llm: Option<&R>) -> Outcome 
         return done(Path::FastPath);
     }
 
-    let words = word_count(&det);
-    if words > LLM_MAX_WORDS {
-        return done(Path::Fallback(format!("too long to rewrite ({words} words)")));
-    }
-    let timeout = llm_timeout(req.timeout, words);
-
-    let messages = prompts::messages(mode, &det, req.app_exe, req.terms);
-    // Rewrites are about as long as the input; JSON wrapper + slack on top.
-    let max_tokens = (det.len() / 3 + 48).min(2048) as u32;
+    let timeout = llm_timeout(req.timeout, word_count(&det));
     let started = Instant::now();
-    let reply = tokio::time::timeout(timeout, llm.complete(messages, max_tokens)).await;
+    let deadline = tokio::time::Instant::now() + timeout;
+    let chunks = chunk::split(&det, chunk::NORMAL);
+    let single = chunks.len() == 1;
+    let jobs: Vec<_> = chunks
+        .iter()
+        .map(|c| {
+            let req = &req;
+            async move {
+                // Short, clean pieces of a long dictation need no rewrite either.
+                if !single && !needs_llm(c.text, mode, req.fast_path_words) {
+                    return Piece { text: None, why: None };
+                }
+                polish(req, llm, c.text, deadline, timeout).await
+            }
+        })
+        .collect();
+    let pieces: Vec<Piece> = stream::iter(jobs).buffered(PARALLEL).collect().await;
     let llm_ms = Some(started.elapsed().as_millis() as u64);
-    let fallback =
-        |why: String| Outcome { text: det.clone(), deterministic: det.clone(), path: Path::Fallback(why), llm_ms };
 
-    let reply = match reply {
-        Err(_) => return fallback(format!("timeout after {} ms", timeout.as_millis())),
-        Ok(Err(e)) => return fallback(format!("llm error: {e}")),
-        Ok(Ok(r)) => r,
+    let whys: Vec<&String> = pieces.iter().filter_map(|p| p.why.as_ref()).collect();
+    let rewritten = pieces.iter().any(|p| p.text.is_some());
+    // A dead engine matters more than a rejected piece: report it first so it gets restarted.
+    let why = whys.iter().find(|w| w.starts_with("llm error")).or(whys.first()).map(|w| w.to_string());
+    let path = match why {
+        None => Path::Llm,
+        Some(why) if rewritten => Path::Partial { kept: whys.len(), total: pieces.len(), why },
+        Some(why) => return Outcome { path: Path::Fallback(why), llm_ms, ..done(Path::Llm) },
     };
-    let Some(mut cand) = prompts::parse_reply(&reply) else {
-        return fallback("unparseable reply".into());
+    let prose = req.profile.terminal_period;
+    let mut text = join(&chunks, &pieces, prose);
+    if !prose {
+        text = terminal_safe(text, &det);
+    }
+    Outcome { text, deterministic: det, path, llm_ms }
+}
+
+struct Piece {
+    /// The rewrite; `None` = use the piece as it was.
+    text: Option<String>,
+    /// What went wrong, if anything. With `text`, only a part of the piece was rejected.
+    why: Option<String>,
+}
+
+/// Rewrite one piece. If the guard rejects it, try once more in smaller parts, so a single
+/// changed word does not cost the polish of a whole paragraph.
+async fn polish<R: Rewriter>(
+    req: &Request<'_>,
+    llm: &R,
+    source: &str,
+    deadline: tokio::time::Instant,
+    timeout: Duration,
+) -> Piece {
+    let attempt = async |t: &str| match tokio::time::timeout_at(deadline, rewrite(req, llm, t)).await {
+        Ok(r) => r,
+        Err(_) => Err(format!("timeout after {} ms", timeout.as_millis())),
     };
-    cand = req.dict.apply(&cand);
-    if !req.profile.terminal_period && !det.ends_with('.') && cand.ends_with('.') && !cand.ends_with("..") {
-        cand.pop();
+    let why = match attempt(source).await {
+        Ok(t) => return Piece { text: Some(t), why: None },
+        Err(why) => why,
+    };
+    let parts = chunk::split(source, chunk::SMALL);
+    if !why.starts_with("guard") || parts.len() < 2 {
+        return Piece { text: None, why: Some(why) };
     }
-    if let Err(v) = guard::check(req.raw, &det, &cand, mode) {
-        return fallback(format!("guard: {v}"));
+    let mut done = Vec::new();
+    for p in &parts {
+        done.push(match attempt(p.text).await {
+            Ok(t) => Piece { text: Some(t), why: None },
+            Err(why) => Piece { text: None, why: Some(why) },
+        });
     }
-    Outcome { text: cand, deterministic: det, path: Path::Llm, llm_ms }
+    let why = done.iter().find_map(|p| p.why.clone());
+    Piece { text: done.iter().any(|p| p.text.is_some()).then(|| join(&parts, &done, false)), why }
+}
+
+/// One model call plus the guard.
+async fn rewrite<R: Rewriter>(req: &Request<'_>, llm: &R, source: &str) -> Result<String, String> {
+    let mode = req.profile.mode;
+    let messages = prompts::messages(mode, source, req.app_exe, req.terms);
+    // Rewrites are about as long as the input; JSON wrapper + slack on top.
+    let max_tokens = (source.len() / 2 + 64).min(2048) as u32;
+    let reply = llm.complete(messages, max_tokens).await.map_err(|e| format!("llm error: {e}"))?;
+    let cand = prompts::parse_reply(&reply).ok_or("unparseable reply")?;
+    // The dictionary may have touched a URL or file extension ("out.JSON"): repair, as Stage 1 does.
+    let cand = repair_paths(&req.dict.apply(&cand));
+    guard::check(source, &cand, mode).map_err(|v| format!("guard: {v}"))?;
+    Ok(cand)
+}
+
+/// Put the pieces back together. `paragraphs`: break before a piece that opens a new topic.
+fn join(chunks: &[Chunk<'_>], pieces: &[Piece], paragraphs: bool) -> String {
+    let mut out = String::new();
+    for (i, (c, p)) in chunks.iter().zip(pieces).enumerate() {
+        // A run-on sentence cut in two: a rewritten side is now a full sentence, so an
+        // untouched side needs its capital or full stop to match.
+        let ended = out.trim_end().ends_with(['.', '!', '?']);
+        match &p.text {
+            Some(t) => out.push_str(t),
+            None if ended && c.text.split(' ').next().is_some_and(|w| w.chars().all(|c| c.is_ascii_lowercase())) => {
+                out.push_str(&upper_first(c.text));
+            }
+            None => out.push_str(c.text),
+        }
+        let Some(next) = chunks.get(i + 1) else { break };
+        if p.text.is_none() && pieces[i + 1].text.is_some() && out.ends_with(char::is_alphanumeric) {
+            out.push('.');
+        }
+        out.push_str(if paragraphs && next.new_topic && !c.sep.contains('\n') { "\n\n" } else { c.sep });
+    }
+    out
+}
+
+/// In a terminal a line break may run the command, so a rewrite must not add one, nor a final
+/// period that was not there.
+fn terminal_safe(text: String, det: &str) -> String {
+    let mut t = if det.contains('\n') { text } else { text.split_whitespace().collect::<Vec<_>>().join(" ") };
+    if !det.ends_with('.') && t.ends_with('.') && !t.ends_with("..") {
+        t.pop();
+    }
+    t
 }
 
 #[cfg(test)]
@@ -207,19 +327,160 @@ mod tests {
         let base = Duration::from_millis(2500);
         assert_eq!(llm_timeout(base, 20), base);
         assert_eq!(llm_timeout(base, 140), Duration::from_millis(5500));
-        assert_eq!(llm_timeout(base, 300), Duration::from_secs(10));
+        assert_eq!(llm_timeout(base, 5_000), Duration::from_secs(20));
         // A user who set a long timeout keeps it.
-        assert_eq!(llm_timeout(Duration::from_secs(15), 10), Duration::from_secs(15));
+        assert_eq!(llm_timeout(Duration::from_secs(30), 10), Duration::from_secs(30));
+    }
+
+    /// Edits each piece it is given, the way a good model would, and records what it saw.
+    struct Editor {
+        seen: std::sync::Mutex<Vec<String>>,
+        /// Misbehave on pieces containing this.
+        trip: &'static str,
+        how: fn(&str) -> Result<String, String>,
+        slow_ms: u64,
+        busy: std::sync::atomic::AtomicUsize,
+        peak: std::sync::atomic::AtomicUsize,
+    }
+    impl Editor {
+        fn new(trip: &'static str, how: fn(&str) -> Result<String, String>, slow_ms: u64) -> Self {
+            Self { seen: Default::default(), trip, how, slow_ms, busy: 0.into(), peak: 0.into() }
+        }
+    }
+    impl Rewriter for Editor {
+        async fn complete(&self, m: Vec<Value>, _: u32) -> Result<String, String> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let body = m.last().unwrap()["content"].as_str().unwrap();
+            let t = body.trim_start_matches("<transcript>\n").trim_end_matches("\n</transcript>").to_string();
+            self.seen.lock().unwrap().push(t.clone());
+            self.peak.fetch_max(self.busy.fetch_add(1, SeqCst) + 1, SeqCst);
+            let trip = t.contains(self.trip);
+            tokio::time::sleep(Duration::from_millis(if trip { self.slow_ms } else { 1 })).await;
+            self.busy.fetch_sub(1, SeqCst);
+            let out = if trip { (self.how)(&t)? } else { t.replace("gonna", "going to") };
+            Ok(serde_json::json!({ "text": out }).to_string())
+        }
+    }
+
+    /// 12 numbered sentences of 25 words: 300 words, over the old limit.
+    fn long_speech() -> String {
+        (1..=12)
+            .map(|i| {
+                format!(
+                    "Point {i}00 is that we are gonna repaint the wooden fence near the garden gate before the \
+                     neighbors arrive because the color looks faded and dull."
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     #[tokio::test]
-    async fn very_long_dictation_skips_llm() {
+    async fn long_dictation_is_rewritten_in_order_in_bounded_pieces() {
         let d = DictMatcher::new(&Dictionary::default());
-        let raw = format!("um {}", "the meeting moved to Wednesday and ".repeat(60));
-        let llm = Fake(Ok(r#"{"text":"WRONG"}"#), 0);
+        let raw = long_speech();
+        let llm = Editor::new("<never>", |_| unreachable!(), 0);
         let o = process(req(&raw, Mode::Clean, &d), Some(&llm)).await;
-        assert!(matches!(o.path, Path::Fallback(ref w) if w.starts_with("too long")), "{:?}", o.path);
-        assert_eq!(o.text, o.deterministic);
+        assert_eq!((o.path, o.text), (Path::Llm, raw.replace("gonna", "going to")));
+        let seen = llm.seen.lock().unwrap();
+        assert!(seen.len() >= 3 && seen.iter().all(|t| word_count(t) <= chunk::NORMAL.max), "{seen:?}");
+        let peak = llm.peak.load(std::sync::atomic::Ordering::SeqCst);
+        assert!((2..=PARALLEL).contains(&peak), "{peak} at once");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_bad_piece_keeps_the_speakers_words_and_the_rest_stays_polished() {
+        let d = DictMatcher::new(&Dictionary::default());
+        let raw = long_speech();
+        type How = fn(&str) -> Result<String, String>;
+        let cases: [(How, u64, &str); 4] = [
+            (|t| Ok(t.split(' ').take(3).collect::<Vec<_>>().join(" ")), 0, "guard"),
+            (|t| Ok(t.replace("500", "501")), 0, "guard"),
+            (|_| Err("connection reset".into()), 0, "llm error"),
+            (|t| Ok(t.into()), 60_000, "timeout"),
+        ];
+        for (how, slow, reason) in cases {
+            let llm = Editor::new("Point 500", how, slow);
+            let o = process(req(&raw, Mode::Clean, &d), Some(&llm)).await;
+            let Path::Partial { kept: 1, total, why } = &o.path else { panic!("{:?}", o.path) };
+            assert!(*total >= 3 && why.starts_with(reason), "{why}");
+            assert_eq!(word_count(&o.text) - o.text.matches("going to").count(), word_count(&raw), "{reason}");
+            assert!(o.text.contains("Point 500 is that we are gonna"), "failed piece is untouched");
+            assert!(o.text.contains("Point 1200 is that we are going to"), "other pieces are polished");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rejected_piece_is_retried_in_smaller_parts() {
+        let d = DictMatcher::new(&Dictionary::default());
+        let raw = long_speech();
+        // Fails on the full piece, works on anything up to 50 words.
+        let how: fn(&str) -> Result<String, String> = |t| {
+            let small = word_count(t) <= 50;
+            Ok(if small { t.replace("gonna", "going to") } else { "Summary of the point.".into() })
+        };
+        let o = process(req(&raw, Mode::Clean, &d), Some(&Editor::new("Point 500", how, 0))).await;
+        assert_eq!((o.path, o.text), (Path::Llm, raw.replace("gonna", "going to")));
+    }
+
+    #[tokio::test]
+    async fn a_cut_run_on_sentence_joins_cleanly_around_a_failed_piece() {
+        let d = DictMatcher::new(&Dictionary::default());
+        let raw = (0..20)
+            .map(|i| format!("we painted fence{i:02} before lunch and then we went home early"))
+            .collect::<Vec<_>>();
+        let raw = raw.join(" and ");
+        let how: fn(&str) -> Result<String, String> = |_| Err("down".into());
+        // The good pieces come back as sentences.
+        struct Good(Editor);
+        impl Rewriter for Good {
+            async fn complete(&self, m: Vec<Value>, n: u32) -> Result<String, String> {
+                let v: Value = serde_json::from_str(&self.0.complete(m, n).await?).unwrap();
+                Ok(serde_json::json!({ "text": format!("{}.", upper_first(v["text"].as_str().unwrap()).trim_end_matches('.')) }).to_string())
+            }
+        }
+        let o = process(req(&raw, Mode::Clean, &d), Some(&Good(Editor::new("fence09", how, 0)))).await;
+        assert!(matches!(o.path, Path::Partial { kept: 1, .. }), "{:?}", o.path);
+        for (i, _) in o.text.match_indices(". ") {
+            assert!(o.text[i + 2..].starts_with(char::is_uppercase), "{}", o.text);
+        }
+        assert_eq!(o.text.matches(". ").count(), o.text.matches(char::is_uppercase).count() - 1, "{}", o.text);
+    }
+
+    #[tokio::test]
+    async fn rewritten_urls_survive_the_dictionary() {
+        let d = DictMatcher::new(&Dictionary { terms: vec!["API".into(), "JSON".into()], replacements: vec![] });
+        let raw = "um please fetch https://api.example.com/v1/users and save it to out.json today";
+        let llm =
+            Fake(Ok(r#"{"text":"Please fetch https://api.example.com/v1/users and save it to out.json today."}"#), 0);
+        let o = process(req(raw, Mode::Technical, &d), Some(&llm)).await;
+        assert_eq!(o.path, Path::Llm);
+        assert!(o.text.contains("https://api.example.com/v1/users") && o.text.contains("out.json"), "{}", o.text);
+    }
+
+    #[tokio::test]
+    async fn dead_engine_on_a_long_dictation_returns_everything_said() {
+        let d = DictMatcher::new(&Dictionary::default());
+        let raw = long_speech();
+        let o = process(req(&raw, Mode::Clean, &d), Some(&Fake(Err("connection refused"), 0))).await;
+        assert!(matches!(o.path, Path::Fallback(ref w) if w.starts_with("llm error")), "{:?}", o.path);
+        assert_eq!(o.text, raw);
+    }
+
+    #[tokio::test]
+    async fn paragraphs_in_documents_but_never_new_lines_in_terminals() {
+        let d = DictMatcher::new(&Dictionary::default());
+        let raw = format!("{} One more thing, we are gonna need paint.", long_speech());
+        // The model adds a break of its own inside every piece it trips on.
+        let how: fn(&str) -> Result<String, String> = |t| Ok(t.replacen(". ", ".\n\n", 1));
+        let mut r = req(&raw, Mode::Technical, &d);
+        let doc = process(r, Some(&Editor::new("Point", how, 0))).await.text;
+        assert!(doc.contains("\n\n"), "{doc}");
+        r = req(&raw, Mode::Technical, &d);
+        r.profile.terminal_period = false;
+        let term = process(r, Some(&Editor::new("Point", how, 0))).await.text;
+        assert!(!term.contains('\n'), "{term}");
+        assert_eq!(term.split_whitespace().count(), raw.replace("gonna", "x").split_whitespace().count());
     }
 
     #[tokio::test]

@@ -27,7 +27,24 @@ impl WhisperClient {
     }
 
     /// `samples`: 16 kHz mono f32. `prompt` biases spelling toward the user's vocabulary.
+    ///
+    /// Long recordings go in one part per request (D23). Given minutes of audio at once, Whisper
+    /// feeds each 30 s window the text of the last one, so a single decoding loop spreads and
+    /// swallows the speech after it. Separate requests cannot affect each other, and every part
+    /// gets the vocabulary prompt.
     pub async fn transcribe(&self, samples: &[f32], language: &str, prompt: &str) -> Result<Transcript, String> {
+        let mut text = String::new();
+        for part in split_at_pauses(samples) {
+            let t = self.transcribe_part(part, language, prompt).await?.text;
+            if !text.is_empty() && !t.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(&t);
+        }
+        Ok(Transcript { text })
+    }
+
+    async fn transcribe_part(&self, samples: &[f32], language: &str, prompt: &str) -> Result<Transcript, String> {
         let wav = encode_wav(samples, 16_000);
         let file = reqwest::multipart::Part::bytes(wav)
             .file_name("audio.wav")
@@ -60,6 +77,34 @@ impl WhisperClient {
         }
         Ok(Transcript { text: v["text"].as_str().unwrap_or("").trim().to_string() })
     }
+}
+
+const RATE: usize = 16_000;
+/// Whisper decodes 30 s windows; stay just inside one.
+const PART_MAX: usize = 28 * RATE;
+/// Look for a pause from here on, so parts are not needlessly short.
+const PART_MIN: usize = 18 * RATE;
+/// Never leave a last part too short to recognize.
+const TAIL_MIN: usize = 3 * RATE;
+
+/// Cut a long recording at its quietest moments, so no word is split. Loses no samples.
+fn split_at_pauses(samples: &[f32]) -> Vec<&[f32]> {
+    const PAUSE: usize = RATE / 5; // 200 ms
+    let mut parts = Vec::new();
+    let mut rest = samples;
+    while rest.len() > PART_MAX {
+        let last = PART_MAX.min(rest.len() - TAIL_MIN) - PAUSE;
+        let energy = |at: &usize| rest[*at..*at + PAUSE].iter().map(|x| x * x).sum::<f32>();
+        let quietest = (PART_MIN..=last)
+            .step_by(PAUSE / 4)
+            .min_by(|a, b| energy(a).total_cmp(&energy(b)))
+            .expect("PART_MIN is below PART_MAX");
+        let (part, tail) = rest.split_at(quietest + PAUSE / 2);
+        parts.push(part);
+        rest = tail;
+    }
+    parts.push(rest);
+    parts
 }
 
 /// Whisper's initial prompt: a natural sentence using the user's terms works better than a
@@ -147,6 +192,85 @@ mod tests {
         let (back, rate) = decode_wav(&encode_wav(&s, 16_000)).unwrap();
         assert_eq!((rate, back.len()), (16_000, s.len()));
         assert!(s.iter().zip(&back).all(|(a, b)| (a - b).abs() < 1e-3));
+    }
+
+    /// Speech-like tone with 300 ms pauses at the given seconds.
+    fn speech(secs: usize, pauses: &[f32]) -> Vec<f32> {
+        let mut s: Vec<f32> = (0..secs * RATE).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+        for p in pauses {
+            let at = (p * RATE as f32) as usize;
+            s[at..at + RATE * 3 / 10].fill(0.0);
+        }
+        s
+    }
+
+    #[test]
+    fn long_audio_is_cut_inside_pauses() {
+        let s = speech(70, &[10.0, 22.5, 27.0, 45.0]);
+        let parts = split_at_pauses(&s);
+        assert_eq!(parts.concat(), s, "no sample lost or repeated");
+        let mut at = 0;
+        for p in &parts[..parts.len() - 1] {
+            at += p.len();
+            assert_eq!(s[at], 0.0, "cut at {:.2} s is inside a word", at as f32 / RATE as f32);
+        }
+        assert_eq!(parts.len(), 3);
+    }
+
+    #[test]
+    fn part_lengths_stay_in_bounds_for_any_recording() {
+        assert_eq!(split_at_pauses(&[]).len(), 1);
+        for secs in [1, 27, 28, 29, 31, 47, 59, 600] {
+            // One loud tone: no pause anywhere.
+            let s = speech(secs, &[]);
+            let parts = split_at_pauses(&s);
+            assert_eq!(parts.iter().map(|p| p.len()).sum::<usize>(), s.len());
+            assert!(parts.iter().all(|p| p.len() <= PART_MAX), "{secs} s");
+            assert!(parts.len() == 1 || parts.iter().all(|p| p.len() >= TAIL_MIN), "{secs} s");
+        }
+        // Flat silence must not panic (NaN-free ordering, all energies equal).
+        assert!(split_at_pauses(&vec![0.0; 60 * RATE]).len() > 1);
+    }
+
+    /// One request per part, joined in order; a failed part fails the whole transcription so the
+    /// caller retries with the audio instead of pasting a text with a hole in it.
+    #[tokio::test]
+    async fn parts_are_joined_in_order_and_a_failed_part_is_an_error() {
+        use std::io::{Read, Write};
+        let serve = |replies: Vec<&'static str>| {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            let h = std::thread::spawn(move || {
+                for r in replies {
+                    let (mut c, _) = l.accept().unwrap();
+                    let (mut buf, mut got) = (vec![0; 1 << 16], Vec::new());
+                    let total = loop {
+                        let n = c.read(&mut buf).unwrap();
+                        got.extend_from_slice(&buf[..n]);
+                        let head = String::from_utf8_lossy(&got[..got.len().min(1024)]).to_lowercase();
+                        if let Some(end) = head.find("\r\n\r\n") {
+                            let len = head.split("content-length: ").nth(1).unwrap();
+                            break end + 4 + len.split("\r\n").next().unwrap().parse::<usize>().unwrap();
+                        }
+                    };
+                    while got.len() < total {
+                        let n = c.read(&mut buf).unwrap();
+                        got.extend_from_slice(&buf[..n]);
+                    }
+                    let _ = write!(c, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{r}", r.len());
+                }
+            });
+            (port, h)
+        };
+        let audio = speech(70, &[22.5, 45.0]);
+        let (port, h) = serve(vec![r#"{"text":" One."}"#, r#"{"text":" "}"#, r#"{"text":" Three."}"#]);
+        let t = WhisperClient::new(port).transcribe(&audio, "en", "").await.unwrap();
+        assert_eq!(t.text, "One. Three.");
+        h.join().unwrap();
+        let (port, h) = serve(vec![r#"{"text":" One."}"#, r#"{"error":"out of memory"}"#]);
+        let e = WhisperClient::new(port).transcribe(&audio, "en", "").await.unwrap_err();
+        assert!(e.contains("out of memory"), "{e}");
+        h.join().unwrap();
     }
 
     #[test]

@@ -13,6 +13,8 @@ Settings → General → **Logs** opens the folder. Set `VOXORA_LOG=debug` for m
 | First dictation after boot is slow | Models load into VRAM (~5–15 s) after login. | Wait for "ready" in the tray menu's status line or on the Home page. |
 | Right Alt types special characters (AltGr layouts) | On some keyboard layouts Right Alt is AltGr. | Settings → Keyboard → choose another key (e.g. Right Ctrl, F13). |
 | Ctrl+Alt+V conflicts with Word/Excel Paste Special | Same shortcut. | Settings → Keyboard → change **Paste last dictation**. |
+| The cleaned-up text changed or dropped something | The AI edit is checked, but no check is perfect. | Press **Ctrl+Alt+R** to paste your exact words, or open **History**, choose **Exact words** and click Copy. |
+| Ctrl+Alt+R is used by another app | Same shortcut. | Settings → Keyboard → change **Paste exact words**. |
 | Windows Defender / SmartScreen warning | Unsigned app that uses a keyboard hook and `SendInput`. | "More info → Run anyway", or build from source. |
 | Text lands in the wrong window | Voxora pastes into whatever has focus at the moment the text is ready. | Keep focus in the target until the pill disappears (typically < 1 s). |
 

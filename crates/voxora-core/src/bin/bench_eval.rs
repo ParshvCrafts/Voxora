@@ -17,7 +17,7 @@ use voxora_core::context::{PasteKeys, Profile};
 use voxora_core::engines::llm::OpenAiCompat;
 use voxora_core::engines::whisper::{WhisperClient, decode_wav, vocabulary_prompt};
 use voxora_core::mode::Mode;
-use voxora_core::normalize::DictMatcher;
+use voxora_core::normalize::{DictMatcher, word_count};
 use voxora_core::pipeline::{self, Path, Request};
 use voxora_core::settings::Settings;
 
@@ -33,6 +33,10 @@ struct Case {
     expect_exact: Option<String>,
     #[serde(default)]
     forbid: Vec<String>,
+    /// Things the speaker said that must survive the rewrite: case-insensitive regexes, so a
+    /// fact can allow equivalent wordings ("75 ?(percent|%)"). Every miss is listed.
+    #[serde(default)]
+    facts: Vec<String>,
     /// Extra personal-dictionary terms for this case (simulates a user who added them).
     #[serde(default)]
     terms: Vec<String>,
@@ -56,6 +60,8 @@ struct Row {
     wer: Option<f64>,
     pass: bool,
     exact: Option<bool>,
+    /// (kept, total) of the case's `facts`.
+    facts: Option<(usize, usize)>,
     why: String,
     asr_ms: Vec<u64>,
     text_ms: Vec<u64>,
@@ -152,6 +158,16 @@ fn judge(c: &Case, out: &str) -> (bool, String) {
     (true, String::new())
 }
 
+/// Whitespace-insensitive (a paragraph break may fall inside a fact).
+fn missing_facts<'a>(facts: &'a [String], out: &str) -> Vec<&'a str> {
+    let flat = out.split_whitespace().collect::<Vec<_>>().join(" ").replace('’', "'");
+    facts
+        .iter()
+        .filter(|f| !regex::Regex::new(&format!("(?i){f}")).expect("fact is a valid regex").is_match(&flat))
+        .map(String::as_str)
+        .collect()
+}
+
 #[tokio::main]
 async fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -188,6 +204,7 @@ async fn main() {
             wer: None,
             pass: false,
             exact: None,
+            facts: None,
             why: String::new(),
             asr_ms: vec![],
             text_ms: vec![],
@@ -225,6 +242,14 @@ async fn main() {
                 row.wer = audio.as_ref().filter(|_| !c.spoken.is_empty()).map(|_| wer(&spoken_words(&c.spoken), &raw));
                 (row.pass, row.why) = judge(c, &o.text);
                 row.exact = c.target.as_deref().filter(|_| !c.expect_empty).map(|t| exact(t, &o.text));
+                if !c.facts.is_empty() {
+                    let missing = missing_facts(&c.facts, &o.text);
+                    row.facts = Some((c.facts.len() - missing.len(), c.facts.len()));
+                    if !missing.is_empty() {
+                        row.pass = false;
+                        row.why = format!("{} lost: {}", row.why, missing.join("; ")).trim().to_string();
+                    }
+                }
                 row.raw = raw;
                 row.out = o.text;
                 row.path = o.path;
@@ -246,7 +271,10 @@ async fn main() {
         _ => None,
     };
 
-    let report = render(&rows, silence, runs, audio.is_some(), llm.is_some());
+    let mut report = render(&rows, silence, runs, audio.is_some(), llm.is_some());
+    if flag("--detail") {
+        report += &side_by_side(&rows);
+    }
     println!("{report}");
     if let Some(out) = arg("--out") {
         std::fs::write(&out, &report).expect("write report");
@@ -254,18 +282,35 @@ async fn main() {
     }
 }
 
+/// What was said next to what would be pasted, for reading long cases by eye.
+fn side_by_side(rows: &[Row]) -> String {
+    let quote = |t: &str| t.lines().map(|l| format!("> {l}").trim_end().to_string()).collect::<Vec<_>>().join("\n");
+    let mut s = String::from("\n## Said and pasted\n");
+    for r in rows {
+        s += &format!(
+            "\n### `{}` ({} words said, {} pasted)\n\n**Said**\n\n{}\n\n**Pasted**\n\n{}\n",
+            r.id,
+            word_count(&r.raw),
+            word_count(&r.out),
+            quote(&r.raw),
+            quote(&r.out)
+        );
+    }
+    s
+}
+
 fn render(rows: &[Row], silence: Option<Option<String>>, runs: usize, audio: bool, llm: bool) -> String {
     let passed = rows.iter().filter(|r| r.pass).count();
     let all_asr: Vec<u64> = rows.iter().flat_map(|r| r.asr_ms.clone()).collect();
-    let llm_ms: Vec<u64> = rows.iter().filter(|r| r.path == Path::Llm).flat_map(|r| r.text_ms.clone()).collect();
-    let fast_ms: Vec<u64> = rows.iter().filter(|r| r.path != Path::Llm).flat_map(|r| r.text_ms.clone()).collect();
+    let llm_ms: Vec<u64> = rows.iter().filter(|r| r.path.used_llm()).flat_map(|r| r.text_ms.clone()).collect();
+    let fast_ms: Vec<u64> = rows.iter().filter(|r| !r.path.used_llm()).flat_map(|r| r.text_ms.clone()).collect();
     let totals: Vec<u64> = rows
         .iter()
         .flat_map(|r| r.text_ms.iter().enumerate().map(|(i, t)| t + r.asr_ms.get(i).copied().unwrap_or(0)))
         .collect();
     let wers: Vec<f64> = rows.iter().filter_map(|r| r.wer).collect();
     let fallbacks = rows.iter().filter(|r| matches!(r.path, Path::Fallback(_))).count();
-    let llm_used = rows.iter().filter(|r| r.path == Path::Llm).count();
+    let llm_used = rows.iter().filter(|r| r.path.used_llm()).count();
 
     let mut s = String::new();
     s += "## Summary\n\n";
@@ -280,6 +325,11 @@ fn render(rows: &[Row], silence: Option<Option<String>>, runs: usize, audio: boo
             scored.iter().filter(|e| **e).count(),
             scored.len()
         );
+    }
+    let kept: Vec<(usize, usize)> = rows.iter().filter_map(|r| r.facts).collect();
+    if !kept.is_empty() {
+        let (k, t) = kept.iter().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        s += &format!("- Facts kept: **{k}/{t}** ({:.1}%)\n", 100.0 * k as f64 / t as f64);
     }
     s += &format!(
         "- Input: {}; rewrite LLM: {}\n",
@@ -327,6 +377,9 @@ fn render(rows: &[Row], silence: Option<Option<String>>, runs: usize, audio: boo
     for r in rows {
         let path = match &r.path {
             Path::Llm => "llm".to_string(),
+            Path::Partial { kept, total, why } => {
+                format!("llm, {kept}/{total} pieces kept as said: {}", why.chars().take(60).collect::<String>())
+            }
             Path::FastPath => "fast".to_string(),
             Path::Deterministic => "det".to_string(),
             Path::Fallback(w) => format!("fallback: {}", w.chars().take(40).collect::<String>()),
@@ -358,6 +411,12 @@ fn render(rows: &[Row], silence: Option<Option<String>>, runs: usize, audio: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn facts_accept_alternatives_and_line_breaks() {
+        let facts = ["75 ?(percent|%)".to_string(), "blue door".into(), "Maya".into()];
+        assert_eq!(missing_facts(&facts, "Use 75% at the blue\n\ndoor."), vec!["Maya"]);
+    }
 
     #[test]
     fn wer_counts_edits() {

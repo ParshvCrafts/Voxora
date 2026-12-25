@@ -90,12 +90,7 @@ pub fn run() {
                 winutil::make_overlay(&ov);
             }
             let s = engine.settings();
-            hotkey::install(
-                engine.hotkey_sink(),
-                &s.hotkey.dictation_key,
-                s.hotkey.cycle_mode_key,
-                s.hotkey.repaste_key,
-            );
+            hotkey::install(engine.hotkey_sink(), &s.hotkey);
             engine.spawn_loop(rx);
             tray::create(&handle)?;
             autostart_sync(&handle, s.autostart);

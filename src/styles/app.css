@@ -229,6 +229,8 @@ textarea.input { height: auto; min-height: 110px; padding: 12px 14px; resize: ve
   color: var(--text-2); font-size: 14px; font-weight: 500; transition: background 140ms, color 140ms;
 }
 .seg button:hover { color: var(--text); }
+.seg.small { border-radius: 9px; margin-top: 10px; }
+.seg.small button { height: 26px; padding: 0 12px; border-radius: 7px; font-size: 13px; }
 .seg button.on { background: var(--surface); color: var(--text); box-shadow: var(--shadow-raised); }
 
 kbd {

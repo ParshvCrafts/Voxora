@@ -55,15 +55,15 @@ pub fn clean(text: &str, speech_ms: u32) -> Option<String> {
     Some(collapse_loops(&t))
 }
 
-/// "and then and then and then and then" → "and then". A phrase of 1–8 words repeated 3+
-/// times in a row is a decoder loop, not speech.
+/// "and then and then and then and then" → "and then". A phrase of 1 to 25 words repeated
+/// 3+ times in a row is a decoder loop, not speech (whole sentences loop too).
 pub fn collapse_loops(text: &str) -> String {
     let words: Vec<&str> = text.split(' ').collect();
     let norm = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
     let mut out: Vec<&str> = Vec::with_capacity(words.len());
     let mut i = 0;
     'outer: while i < words.len() {
-        for n in 1..=8 {
+        for n in 1..=25 {
             if i + n * 3 > words.len() {
                 break;
             }
@@ -112,5 +112,8 @@ mod tests {
         assert_eq!(collapse_loops("and then and then and then and then we left"), "and then we left");
         assert_eq!(collapse_loops("no no no no"), "no");
         assert_eq!(collapse_loops("very very good"), "very very good");
+        // Seen in a real dictation: a nine-word sentence looped and all copies were pasted.
+        let s = "I am not entirely sure how the export works.";
+        assert_eq!(collapse_loops(&format!("{s} {s} {s} {s} Thanks.")), format!("{s} Thanks."));
     }
 }
