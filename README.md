@@ -108,8 +108,8 @@ how to reproduce them: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 | | Result |
 |---|---|
-| Core benchmark (30 cases: fillers, self-corrections, ML jargon, code, math, prompt injection), synthesized speech | **29/30 pass** (28/30 in a v0.2.3 re-run: Whisper misheard one jargon word) |
-| Golden set, 20 hard edge cases (URLs, paths, nested LaTeX, quotes, lists, Big-O, accented names, noise), Voxora's pipeline on reference text (the noise-only case needs audio, so 19 are scored) | **19/19 key facts, 16/19 exact** |
+| Core benchmark (36 cases: fillers, self-corrections, ML jargon, code, math, prompt injection), synthesized speech | **34/36 pass** (both misses are words Whisper misheard; 36/36 on reference text) |
+| Golden set, 20 hard edge cases (URLs, paths, nested LaTeX, quotes, lists, Big-O, accented names, noise), Voxora's pipeline on reference text (the noise-only case needs audio, so 19 are scored) | **19/19 key facts, 15/19 exact** |
 | Same golden set as audio through Whisper, robotic Windows TTS voices | 11/20 key facts, 7/19 exact (misses are mishearings like "SHAD256" for SHA-256 and "QEN 2.53B" for Qwen3.5-2B) |
 | Speech recognition, warm (whisper large-v3-turbo Q8, core benchmark) | P50 166 ms, P95 245 ms |
 | AI rewrite when used (Qwen3.5-4B Q4_K_M, core benchmark) | P50 357 ms, P95 929 ms |
@@ -193,13 +193,13 @@ Models and runtimes are not in the repo; the app downloads them on first run int
 ## Status
 
 Verified:
-- 88 unit tests on Windows, and the same core suite plus macOS key-map tests on macOS (text
+- 117 automated tests on Windows, and the same core suite plus macOS key-map tests on macOS (text
   pipeline, golden-case rules, math parser, guard, storage, gesture timing, resampling, archive
   safety), plus an opt-in live clipboard round-trip test on Windows (`cargo test -- --ignored`).
 - Windows, on the hardware above: `scripts/e2e.ps1` drives the real app through a virtual audio
   cable (push-to-talk, hands-free auto-stop, Esc cancel, silence rejection, self-correction,
-  spoken math, clipboard restore, dictating into Voxora's own window, Alt not left stuck),
-  9/9 passing on v0.2.3. A force-killed Voxora leaves no inference server running.
+  spoken math, clipboard restore, an 87-second dictation, the exact-words shortcut, dictating into Voxora's own window, Alt not left stuck),
+  13/13 passing for v0.3.0. A force-killed Voxora leaves no inference server running.
 - macOS, on GitHub's Apple silicon runners for every push: clippy and tests on the macOS code,
   `.app` and `.dmg` bundling, the bundled whisper-server transcribing a spoken sentence
   correctly (with the tiny English model, to keep CI fast), the pinned llama.cpp runtime passing

@@ -1,22 +1,22 @@
 ## Summary
 
 - Cases: **19/19 passed** key-fact checks (3 runs each; quality judged on run 1)
-- Exact match with the ideal output: **16/19** (whitespace-insensitive)
+- Exact match with the ideal output: **15/19** (whitespace-insensitive)
 - Input: reference text (ASR bypassed); rewrite LLM: on
-- Paths: 4 LLM, 1 guard/timeout fallbacks, 14 fast/deterministic
+- Paths: 5 LLM, 0 guard/timeout fallbacks, 14 fast/deterministic
 
 | Stage | P50 | P95 | n |
 |---|---|---|---|
-| Rewrite via LLM | 362 ms | 638 ms | 12 |
-| Rewrite fast path | 0 ms | 443 ms | 45 |
-| ASR + rewrite | 0 ms | 631 ms | 57 |
+| Rewrite via LLM | 477 ms | 857 ms | 15 |
+| Rewrite fast path | 0 ms | 0 ms | 42 |
+| ASR + rewrite | 0 ms | 765 ms | 57 |
 
 ## Cases
 
 | | Exact | Case | Path | WER | Output | Note |
 |---|---|---|---|---|---|---|
 | ✅ | = | `g01` self_correction | llm | - | Let's push the release to Friday at 11:30 AM PST. |  |
-| ✅ | = | `g02` disfluency | llm | - | I was thinking we should refactor the auth middleware before we ship v2. |  |
+| ✅ | ≠ | `g02` disfluency | llm | - | I was thinking maybe we should refactor the auth middleware before we ship v2. |  |
 | ✅ | = | `g03` identifiers | fast | - | Run pytest --maxfail=1 on test_user_auth.py and check getUserById. |  |
 | ✅ | ≠ | `g04` latex | llm | - | Write the loss function as $-\frac{1}{N} \sum_{i=1}^{N} y_i \log(\hat{y}_i)$. |  |
 | ✅ | = | `g05` unicode_math | fast | - | In technical mode, verify that θᵀx + b ≥ 0 and α = 0.001. |  |
@@ -24,7 +24,7 @@
 | ✅ | = | `g07` spoken_punctuation | fast | - | Send a Slack message saying we need a full stop on new features until the period ends. |  |
 | ✅ | = | `g08` negation | fast | - | Do not drop the staging database unless the backup checksum matches SHA-256. |  |
 | ✅ | = | `g09` list | fast | - | Here are three blockers:⏎1. CUDA out-of-memory on batch size 64.⏎2. Missing foreign key indexes.⏎3. Flaky WebSocket reconnects. |  |
-| ✅ | = | `g10` url_path | fallback: guard: dropped identifier "api.example.c | - | Fetch https://api.example.com/v1/users?limit=50 and save to C:\temp\out.json. |  |
+| ✅ | = | `g10` url_path | llm | - | Fetch https://api.example.com/v1/users?limit=50 and save to C:\temp\out.json. |  |
 | ✅ | = | `g11` numbers | fast | - | The 15.65 million row ETL job dropped runtime from 9 minutes to 44 seconds, saving $1,250.75 per month at 1e-4 error tolerance. |  |
 | ✅ | = | `g12` ml_jargon +dict | fast | - | Combine FashionCLIP dense embeddings in FAISS with sparse BM25 scores using Reciprocal Rank Fusion. |  |
 | ✅ | ≠ | `g13` long_pause | fast | - | The primary bottleneck isn't CPU throughput it's PCIe host-to-device memory transfer latency. |  |

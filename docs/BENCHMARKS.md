@@ -6,7 +6,7 @@ Laptop GPU (8 GB, driver 621.24), 32 GB RAM, Windows 11, 2026-11-23. Runtimes: w
 
 ## 1. Quality + stage latency (`bench_eval`)
 
-30 cases in [`bench/cases.json`](../bench/cases.json): fast-path commands, self-corrections,
+36 cases in [`bench/cases.json`](../bench/cases.json): fast-path commands, self-corrections,
 fillers, ML jargon, code identifiers, spoken math, professional tone, prompt-injection safety,
 long-form, verbatim. Audio is synthesized with the installed Windows voices (here: David and Zira) by
 [`scripts/gen-bench-audio.ps1`](../scripts/gen-bench-audio.ps1), then sent through whisper-server and
@@ -30,6 +30,8 @@ Per-case output: [qwen3.5-4b](../bench/results/qwen3.5-4b.md), [qwen3.5-2b](../b
 
 Re-run for v0.2.3 (2026-11-26, same hardware): [28/30](../bench/results/qwen3.5-4b-v0.2.3.md), WER 9.0%, ASR P50/P95 175/257 ms, rewrite 378/957 ms, 0 guard or timeout fallbacks. The extra miss is `jarg-03`: Whisper now hears "heterosidasticity". v0.2.2's code gives the same transcript for that clip today, so the change is in speech recognition run to run, not in this release.
 
+Re-run for v0.3.0 (2026-12-25, same hardware, now 36 cases): [34/36](../bench/results/qwen3.5-4b-v0.3.0.md), WER 8.4%, ASR P50/P95 177/246 ms, rewrite 356/955 ms, 0 guard or timeout fallbacks. All nine self-corrections pass. The two misses are the same two Whisper mishearings as in v0.2.3 (`fast-01`, `jarg-03`). The golden and long sets as speech were re-run too and did not change: 11/20 key facts, and 332/342 facts.
+
 ### Reproduce
 
 ```powershell
@@ -50,7 +52,7 @@ match** with the ideal string (whitespace-insensitive).
 
 | Input | Key facts | Exact match | Report |
 |---|---|---|---|
-| Reference text (tests Voxora's own pipeline, ASR bypassed) | **19/19** | **16/19** | [golden-text.md](../bench/results/golden-text.md) |
+| Reference text (tests Voxora's own pipeline, ASR bypassed) | **19/19** | **15/19** | [golden-text.md](../bench/results/golden-text.md) |
 | Synthesized speech through Whisper (Windows SAPI voices) | 11/20 | 7/19 | [golden-audio.md](../bench/results/golden-audio.md) |
 
 The gap between the two rows is speech recognition, not the pipeline: the robotic SAPI voices
@@ -131,7 +133,7 @@ back-to-back (410 to 560 ms vs ~200 ms for the same clip), which is why in-app A
 
 | | |
 |---|---|
-| Installer (NSIS) | 4.83 MB (v0.2.3, 5,064,967 bytes) |
+| Installer (NSIS) | 4.87 MB (v0.3.0, 5,108,243 bytes) |
 | Voxora process RAM (idle, release) | ~55 MB |
 | VRAM with both models loaded | 4.3 GB of 8 GB |
 | Download on first run | ~4.7 GB |

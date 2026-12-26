@@ -11,13 +11,13 @@
   --separator: rgba(0, 0, 0, 0.08);
   --text: #1d1d1f;
   --text-2: #6e6e73;
-  --text-3: #8e8e93;
+  --text-3: #69696e;
   --ink: #1d1d1f; /* primary buttons, toggles, selection */
   --on-ink: #ffffff;
   --focus: #0071e3;
   --link: #0066cc;
   --green: #28a745;
-  --amber: #c27c00;
+  --amber: #8f5a00;
   --red: #d70015;
   --radius: 14px;
   --radius-sm: 10px;
@@ -45,14 +45,14 @@
     --separator: rgba(255, 255, 255, 0.09);
     --text: #f5f5f7;
     --text-2: #a1a1a6;
-    --text-3: #7c7c80;
+    --text-3: #94949a;
     --ink: #f5f5f7;
     --on-ink: #1d1d1f;
     --focus: #2997ff;
     --link: #2997ff;
     --green: #32d74b;
     --amber: #ffd60a;
-    --red: #ff453a;
+    --red: #ff6259;
     --shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.06);
     --shadow-raised: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 2px 8px rgba(0, 0, 0, 0.3);
     color-scheme: dark;
@@ -67,14 +67,14 @@
   --separator: rgba(255, 255, 255, 0.09);
   --text: #f5f5f7;
   --text-2: #a1a1a6;
-  --text-3: #7c7c80;
+  --text-3: #94949a;
   --ink: #f5f5f7;
   --on-ink: #1d1d1f;
   --focus: #2997ff;
   --link: #2997ff;
   --green: #32d74b;
   --amber: #ffd60a;
-  --red: #ff453a;
+  --red: #ff6259;
   --shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.06);
   --shadow-raised: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 2px 8px rgba(0, 0, 0, 0.3);
   color-scheme: dark;
@@ -86,6 +86,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 ::selection { background: color-mix(in srgb, var(--focus) 22%, transparent); }
 :focus-visible { outline: 3px solid color-mix(in srgb, var(--focus) 55%, transparent); outline-offset: 2px; border-radius: 8px; }
 a { color: var(--link); text-decoration: none; }
+.section-foot a { text-decoration: underline; text-underline-offset: 2px; }
 a:hover { text-decoration: underline; }
 button { -webkit-tap-highlight-color: transparent; }
 

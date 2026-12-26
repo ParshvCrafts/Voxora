@@ -3,7 +3,7 @@
 What is planned, roughly in order. Status is honest: nothing here is promised by a date. Want
 to help with one? Comment on its issue, or open one if it has none yet.
 
-## Now (v0.3)
+## Now
 
 - **Verify the macOS beta on real Macs.** Hold-to-talk, the HUD, paste and clipboard restore
   have only run in CI. Reports via the "macOS test report" issue template.
