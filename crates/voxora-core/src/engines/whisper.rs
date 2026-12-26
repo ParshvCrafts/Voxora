@@ -19,6 +19,9 @@ impl WhisperClient {
     pub fn new(port: u16) -> Self {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_millis(500))
+            // One connection per request. The server drops idle ones after 5 s, and a request that
+            // reuses one at that moment fails ("connection aborted", 7 of 24 in a test).
+            .pool_max_idle_per_host(0)
             .timeout(Duration::from_secs(120))
             .no_proxy()
             .build()
@@ -65,7 +68,7 @@ impl WhisperClient {
             .multipart(form)
             .send()
             .await
-            .map_err(|e| format!("whisper-server unreachable: {e}"))?;
+            .map_err(|e| format!("whisper-server unreachable: {e:?}"))?;
         let status = resp.status();
         let body = resp.text().await.map_err(|e| e.to_string())?;
         if !status.is_success() {
@@ -241,6 +244,8 @@ mod tests {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = l.local_addr().unwrap().port();
             let h = std::thread::spawn(move || {
+                // Answered connections stay open and silent, so reusing one would hang.
+                let mut answered = Vec::new();
                 for r in replies {
                     let (mut c, _) = l.accept().unwrap();
                     let (mut buf, mut got) = (vec![0; 1 << 16], Vec::new());
@@ -257,7 +262,8 @@ mod tests {
                         let n = c.read(&mut buf).unwrap();
                         got.extend_from_slice(&buf[..n]);
                     }
-                    let _ = write!(c, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{r}", r.len());
+                    let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{r}", r.len());
+                    answered.push(c);
                 }
             });
             (port, h)

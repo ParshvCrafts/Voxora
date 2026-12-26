@@ -24,7 +24,8 @@ use voxora_core::engines::download::{self, Asset, Kind};
 use voxora_core::engines::llm::OpenAiCompat;
 use voxora_core::engines::sidecar::{Sidecar, Spec};
 use voxora_core::engines::whisper::{WhisperClient, vocabulary_prompt};
-use voxora_core::gesture::{Action, Gesture, Input};
+use voxora_core::gesture::{Action, Gesture, Input, State};
+use voxora_core::live::Live;
 use voxora_core::mode::Mode;
 use voxora_core::normalize::DictMatcher;
 use voxora_core::pipeline::{self, Path};
@@ -37,11 +38,13 @@ use crate::inject::{self, PasteOptions};
 use crate::target::{self, Target};
 use crate::winutil;
 
-/// Live preview (D19): how often to re-transcribe, how much recent audio, and the ASR time above
-/// which previews stop for the dictation (CPU engines), in ms / s / ms.
-const PREVIEW_EVERY_MS: u64 = 450;
-const PREVIEW_WINDOW_SECS: u32 = 10;
-const PREVIEW_MAX_ASR_MS: u64 = 700;
+/// Live words (D27): the shortest and longest wait between two guesses. In between, the wait is as
+/// long as the last guess took, so a slow engine is used at most half the time but never given up on.
+const LIVE_WAIT: (Duration, Duration) = (Duration::from_millis(350), Duration::from_secs(3));
+/// A guess that takes longer than this is abandoned and tried again.
+const LIVE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Wait after a failed guess: doubles from the first to the second.
+const LIVE_RETRY: (Duration, Duration) = (Duration::from_millis(500), Duration::from_secs(4));
 /// The overlay window while the caption card shows (DIP): a fixed two-line card above the pill,
 /// so it never grows over the app being dictated into.
 const CARD_W: f64 = 440.0;
@@ -97,6 +100,25 @@ pub struct Overlay {
     pub kind: &'static str, // listening | processing | done | notice | warning | error | hidden
     pub message: Option<String>,
     pub hands_free: bool,
+    /// The latest dictation. The overlay clears its live words when this changes, and only then.
+    pub session: u64,
+}
+
+/// The words heard so far: `stable` only ever grows, `tentative` may still be corrected.
+#[derive(Debug, Clone, Serialize)]
+struct LiveWords {
+    session: u64,
+    stable: String,
+    tentative: String,
+}
+
+/// What one dictation's live words did, for the log. Numbers only, never the words.
+#[derive(Default)]
+struct LiveStats {
+    guesses: u32,
+    failures: u32,
+    total_ms: u64,
+    slowest_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -149,6 +171,15 @@ pub struct Engine {
     /// Dictations are transcribed and pasted in the order they were spoken (tokio's Mutex is FIFO).
     process_lock: tokio::sync::Mutex<()>,
     restarting_llm: AtomicBool,
+    /// One start of the speech engine at a time: the live words and the transcription after
+    /// release can both find it down.
+    asr_start: tokio::sync::Mutex<()>,
+    /// Counts what the pill was told to show, so a timed message only clears itself.
+    overlay_seq: AtomicU64,
+    /// The overlay window was last told to hide.
+    overlay_hidden: AtomicBool,
+    /// The pill says the mic is silent; cleared when sound arrives.
+    dead_mic: AtomicBool,
     /// The live preview has words to show this session, so the caption card is up (D19).
     preview_wide: AtomicBool,
     /// The user closed the card with its X: no more previews this session.
@@ -204,6 +235,10 @@ impl Engine {
             inject_lock: tokio::sync::Mutex::new(()),
             process_lock: tokio::sync::Mutex::new(()),
             restarting_llm: AtomicBool::new(false),
+            asr_start: tokio::sync::Mutex::new(()),
+            overlay_seq: AtomicU64::new(0),
+            overlay_hidden: AtomicBool::new(true),
+            dead_mic: AtomicBool::new(false),
             preview_wide: AtomicBool::new(false),
             preview_closed: AtomicBool::new(false),
             focus_target: Mutex::new(None),
@@ -252,7 +287,10 @@ impl Engine {
     /// message, and taller for the live preview's caption card (D19). It takes clicks only while
     /// the card (and its X) is up; otherwise clicks pass through to the app below.
     fn overlay(&self, kind: &'static str, message: Option<String>, hands_free: bool) {
+        self.overlay_seq.fetch_add(1, Ordering::SeqCst);
+        self.overlay_hidden.store(kind == "hidden", Ordering::SeqCst);
         let Some(w) = self.app.get_webview_window("overlay") else { return };
+        let session = self.session_seq.load(Ordering::SeqCst);
         let card = self.card_up() && message.is_none() && matches!(kind, "listening" | "processing");
         let (width, height) = if card {
             (CARD_W, CARD_H)
@@ -261,7 +299,7 @@ impl Engine {
         } else {
             (184.0, 64.0)
         };
-        let _ = self.app.emit_to("overlay", "overlay", Overlay { kind, message, hands_free });
+        let _ = self.app.emit_to("overlay", "overlay", Overlay { kind, message, hands_free, session });
         winutil::set_click_through(&w, !card);
         if kind == "hidden" {
             winutil::hide_overlay(&w);
@@ -289,16 +327,29 @@ impl Engine {
         }
     }
 
-    /// Hide the pill after `ms`, unless something newer took it over.
+    /// Take down what the pill shows after `ms`, unless something newer took it over. A message
+    /// shown during a dictation ("Mode: Clean") gives way to the bars and live words again.
     fn overlay_hide_after(self: &Arc<Self>, ms: u64) {
         let me = self.clone();
-        let seq = self.session_seq.load(Ordering::SeqCst);
+        let seq = self.overlay_seq.load(Ordering::SeqCst);
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_millis(ms)).await;
-            if me.session_seq.load(Ordering::SeqCst) == seq && me.session.lock().unwrap().is_none() {
+            if me.overlay_seq.load(Ordering::SeqCst) != seq {
+                return;
+            }
+            if me.session.lock().unwrap().is_some() {
+                me.overlay_listening();
+            } else if me.process_lock.try_lock().is_err() {
+                me.overlay("processing", None, false);
+            } else {
                 me.overlay("hidden", None, false);
             }
         });
+    }
+
+    fn overlay_listening(&self) {
+        let hands_free = self.gesture.lock().unwrap().state == State::HandsFree;
+        self.overlay("listening", None, hands_free);
     }
 
     // ───────────────────────── event loop ─────────────────────────
@@ -323,9 +374,14 @@ impl Engine {
             Msg::Audio(audio::Event::Silence) => Input::Silence,
             Msg::Audio(audio::Event::Level(l)) => {
                 let _ = self.app.emit_to("overlay", "level", l);
+                if l > 0.0 && self.dead_mic.swap(false, Ordering::SeqCst) && self.session.lock().unwrap().is_some() {
+                    self.overlay_listening();
+                }
                 return;
             }
             Msg::Audio(audio::Event::DeadMic) => {
+                tracing::warn!("the mic delivers only silence");
+                self.dead_mic.store(true, Ordering::SeqCst);
                 self.overlay("warning", Some("No sound from the mic. Is it muted?".into()), false);
                 return;
             }
@@ -361,6 +417,7 @@ impl Engine {
         *self.session.lock().unwrap() = Some(Session { id, target, profile });
         self.preview_wide.store(false, Ordering::SeqCst);
         self.preview_closed.store(false, Ordering::SeqCst);
+        self.dead_mic.store(false, Ordering::SeqCst);
         hotkey::set_recording(true);
         tracing::info!(app = %self.session.lock().unwrap().as_ref().map(|s| s.target.ctx.exe.clone()).unwrap_or_default(), mode = ?profile.mode, "recording started");
         self.overlay("listening", None, false);
@@ -376,7 +433,7 @@ impl Engine {
             return;
         }
         if s.asr.live_preview {
-            self.spawn_preview(id);
+            self.spawn_live(id);
         }
         let tx = self.tx.clone();
         let max = Duration::from_secs(u64::from(s.audio.max_recording_secs));
@@ -390,57 +447,121 @@ impl Engine {
         self.session.lock().unwrap().as_ref().is_some_and(|s| s.id == id)
     }
 
-    /// Live preview (D19): while recording, re-transcribe the recent audio about twice a second
+    fn live_wanted(&self, id: u64) -> bool {
+        self.session_live(id) && !self.preview_closed.load(Ordering::SeqCst)
+    }
+
+    /// Live words (D27): while recording, recognize the newest stretch of audio again and again
     /// and show the words in the HUD. Display only: what gets pasted always comes from the full
-    /// recording after release, through the rules and the rewrite. Nothing here is logged.
-    fn spawn_preview(self: &Arc<Self>, id: u64) {
+    /// recording after release, through the rules and the rewrite. The words are never logged.
+    fn spawn_live(self: &Arc<Self>, id: u64) {
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
-            let mut shown = String::new();
-            loop {
-                tokio::time::sleep(Duration::from_millis(PREVIEW_EVERY_MS)).await;
-                if !me.session_live(id) || me.preview_closed.load(Ordering::SeqCst) {
-                    return;
-                }
-                let audio = me.audio.clone();
-                let peek = tauri::async_runtime::spawn_blocking(move || audio.peek(PREVIEW_WINDOW_SECS)).await;
-                let Ok(Some((samples, speech_ms))) = peek else { return };
-                if speech_ms < 300 {
-                    continue;
-                }
-                let s = me.settings();
-                let whisper = me.whisper.read().unwrap().clone();
-                let t = Instant::now();
-                let Ok(tr) =
-                    whisper.transcribe(&samples, &s.asr.language, &vocabulary_prompt(&s.dictionary.terms)).await
-                else {
-                    return; // engine not ready; the real transcription reports any problem
-                };
-                if t.elapsed() > Duration::from_millis(PREVIEW_MAX_ASR_MS) {
-                    // A slow (CPU) engine: more previews would delay the real transcription.
-                    tracing::info!(
-                        ms = t.elapsed().as_millis() as u64,
-                        "live preview off for this dictation: speech engine too slow"
-                    );
-                    return;
-                }
-                if !me.session_live(id) || me.preview_closed.load(Ordering::SeqCst) {
-                    return;
-                }
-                let Some(text) = asr_filter::clean(&tr.text, speech_ms) else { continue };
-                if text == shown {
-                    continue;
-                }
-                shown.clone_from(&text);
-                if !me.preview_wide.swap(true, Ordering::SeqCst)
-                    && let Some(w) = me.app.get_webview_window("overlay")
-                {
-                    winutil::set_click_through(&w, false);
-                    winutil::show_overlay(&w, CARD_W, CARD_H, 56);
-                }
-                let _ = me.app.emit_to("overlay", "partial", text);
+            let mut stats = LiveStats::default();
+            tokio::select! {
+                () = me.run_live(id, &mut stats) => {}
+                // Dropping a guess that is under way makes whisper-server abandon it, so the real
+                // transcription after release does not queue behind it.
+                () = async {
+                    while me.live_wanted(id) {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                } => {}
             }
+            tracing::info!(
+                guesses = stats.guesses,
+                failures = stats.failures,
+                mean_ms = stats.total_ms / u64::from(stats.guesses.max(1)),
+                slowest_ms = stats.slowest_ms,
+                "live words finished"
+            );
         });
+    }
+
+    /// Runs until dropped. Nothing ends it early: every failure is retried.
+    async fn run_live(self: &Arc<Self>, id: u64, stats: &mut LiveStats) {
+        let mut live = Live::default();
+        let mut shown = (String::new(), String::new());
+        let mut wait = LIVE_WAIT.0;
+        let mut failed_in_a_row = 0;
+        loop {
+            tokio::time::sleep(wait).await;
+            wait = LIVE_WAIT.0;
+            let (audio, from) = (self.audio.clone(), live.start());
+            let peek = tauri::async_runtime::spawn_blocking(move || audio.peek(from)).await;
+            let Ok(Some(audio::Peek { mut samples, voiced })) = peek else {
+                tracing::debug!("live words: no audio this time");
+                continue;
+            };
+            let Some(step) = live.next(&samples, &voiced) else { continue };
+            samples.truncate(step.len);
+            let s = self.settings();
+            let whisper = self.whisper.read().unwrap().clone();
+            let prompt = vocabulary_prompt(&s.dictionary.terms);
+            let t = Instant::now();
+            let answer = tokio::time::timeout(LIVE_TIMEOUT, whisper.transcribe(&samples, &s.asr.language, &prompt))
+                .await
+                .unwrap_or_else(|_| Err(format!("no answer in {} s", LIVE_TIMEOUT.as_secs())));
+            let text = match answer {
+                Ok(tr) => tr.text,
+                Err(e) => {
+                    stats.failures += 1;
+                    failed_in_a_row += 1;
+                    wait = (LIVE_RETRY.0 * 2u32.pow(failed_in_a_row.min(4) - 1)).min(LIVE_RETRY.1);
+                    tracing::warn!("live words: attempt {failed_in_a_row} failed, next in {wait:?}: {e}");
+                    self.revive_asr(failed_in_a_row).await;
+                    continue;
+                }
+            };
+            failed_in_a_row = 0;
+            let took = t.elapsed();
+            stats.guesses += 1;
+            stats.total_ms += took.as_millis() as u64;
+            stats.slowest_ms = stats.slowest_ms.max(took.as_millis() as u64);
+            // After closing a segment, go straight on to the words behind the cut.
+            wait = if step.close { Duration::ZERO } else { took.clamp(LIVE_WAIT.0, LIVE_WAIT.1) };
+            live.heard(step, asr_filter::clean_live(&text, step.speech_ms).as_deref());
+            let view = live.view();
+            if view == shown {
+                continue;
+            }
+            shown = view;
+            self.show_live(id, &shown);
+        }
+    }
+
+    /// Bring a dead speech engine back during the dictation, so the transcription after release
+    /// finds it running. On its own task: the live words may be dropped at any moment.
+    async fn revive_asr(self: &Arc<Self>, failed_in_a_row: u32) {
+        let asr = self.asr.read().unwrap().clone();
+        if failed_in_a_row % 4 == 2 && self.asr_start.try_lock().is_ok() && !asr.healthy().await {
+            tracing::warn!("live words: speech engine is down, starting it");
+            let me = self.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = me.start_asr().await {
+                    tracing::error!("live words: speech engine did not start: {e}");
+                }
+            });
+        }
+    }
+
+    fn show_live(&self, id: u64, (stable, tentative): &(String, String)) {
+        if !self.live_wanted(id) {
+            return;
+        }
+        let words = LiveWords { session: id, stable: stable.clone(), tentative: tentative.clone() };
+        let _ = self.app.emit_to("overlay", "partial", words);
+        if !self.preview_wide.swap(true, Ordering::SeqCst)
+            && let Some(w) = self.app.get_webview_window("overlay")
+        {
+            winutil::set_click_through(&w, false);
+            winutil::show_overlay(&w, CARD_W, CARD_H, 56);
+            // Cancelled in this very moment: do not leave an empty window that takes clicks.
+            if self.overlay_hidden.load(Ordering::SeqCst) {
+                winutil::set_click_through(&w, true);
+                winutil::hide_overlay(&w);
+            }
+        }
     }
 
     fn reset_session(&self) {
@@ -584,7 +705,12 @@ impl Engine {
         }
         let _ = self.app.emit("history", ());
         if self.session.lock().unwrap().is_some() && status != RowStatus::Failed {
-            return; // the user is already dictating again: keep the pill on "listening"
+            // The user is already dictating again. Put the pill back on "listening", in case this
+            // dictation had a message up, unless it warns about the mic.
+            if !self.dead_mic.load(Ordering::SeqCst) {
+                self.overlay_listening();
+            }
+            return;
         }
         match status {
             RowStatus::Inserted => {
@@ -707,6 +833,9 @@ impl Engine {
     pub async fn retry_failed(self: &Arc<Self>) {
         let failed = self.failed_audio.lock().unwrap().take();
         if let Some((rec, target, profile)) = failed {
+            if self.session.lock().unwrap().is_none() {
+                self.preview_wide.store(false, Ordering::SeqCst); // no live words for this one
+            }
             self.overlay("processing", None, false);
             self.process(rec, target, profile, Instant::now()).await;
         }
@@ -830,6 +959,7 @@ impl Engine {
     }
 
     async fn start_asr(self: &Arc<Self>) -> Result<(), String> {
+        let _one_at_a_time = self.asr_start.lock().await;
         self.set_status(|st| st.asr = "starting".into());
         let side = self.asr.read().unwrap().clone();
         let mut res = side.ensure_running(Duration::from_secs(90)).await;

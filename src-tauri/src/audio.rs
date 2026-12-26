@@ -14,8 +14,11 @@ use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler};
 
 pub const RATE: u32 = 16_000;
-const FRAME: usize = 256; // earshot frame: 16 ms @ 16 kHz
+const FRAME: usize = voxora_core::live::FRAME; // earshot frame: 16 ms @ 16 kHz
 const VOICE_THRESHOLD: f32 = 0.5;
+/// The most audio one [`Audio::peek`] returns: one Whisper window. Without a limit, live words that
+/// fell behind would copy up to ten minutes of audio each time.
+const PEEK_MAX: usize = 30 * RATE as usize;
 
 /// Live events from the capture thread.
 #[derive(Debug, Clone)]
@@ -38,6 +41,14 @@ pub struct Recording {
     pub duration_ms: u32,
 }
 
+/// Part of a recording that is still going on.
+pub struct Peek {
+    /// 16 kHz mono.
+    pub samples: Vec<f32>,
+    /// Whether each [`FRAME`] of `samples` is speech according to the VAD.
+    pub voiced: Vec<bool>,
+}
+
 enum Cmd {
     Start {
         device: Option<String>,
@@ -47,10 +58,10 @@ enum Cmd {
     Stop {
         reply: mpsc::Sender<Recording>,
     },
-    /// The last `secs` of the recording so far, at 16 kHz, plus voiced ms; the stream keeps going.
+    /// The recording from `from` (in 16 kHz samples), up to [`PEEK_MAX`]; the stream keeps going.
     Peek {
-        secs: u32,
-        reply: mpsc::Sender<Option<(Vec<f32>, u32)>>,
+        from: usize,
+        reply: mpsc::Sender<Option<Peek>>,
     },
     Cancel,
 }
@@ -73,6 +84,8 @@ struct Shared {
     native_rate: u32,
     vad_tail: Vec<f32>,
     resample_pos: f64,
+    /// One flag per VAD frame since the recording started.
+    voiced: Vec<bool>,
     speech_frames: u32,
     any_speech: bool,
     quiet_since_speech_ms: u32,
@@ -102,10 +115,10 @@ impl Audio {
         rx.recv_timeout(Duration::from_secs(5)).ok()
     }
 
-    /// For the live preview: a copy of the recent audio while recording continues.
-    pub fn peek(&self, secs: u32) -> Option<(Vec<f32>, u32)> {
+    /// For the live words: a copy of the audio since `from` (16 kHz samples) while recording goes on.
+    pub fn peek(&self, from: usize) -> Option<Peek> {
         let (reply, rx) = mpsc::channel();
-        self.tx.send(Cmd::Peek { secs, reply }).ok()?;
+        self.tx.send(Cmd::Peek { from, reply }).ok()?;
         rx.recv_timeout(Duration::from_secs(2)).ok().flatten()
     }
 
@@ -145,18 +158,25 @@ fn audio_thread(rx: mpsc::Receiver<Cmd>, on_event: impl Fn(Event) + Send + Sync 
                     samples,
                 });
             }
-            Cmd::Peek { secs, reply } => {
+            Cmd::Peek { from, reply } => {
                 let snap = active.as_ref().map(|(_, shared, _)| {
                     let s = shared.lock().unwrap();
-                    let n = s.native_rate as usize * secs as usize;
-                    (s.native[s.native.len().saturating_sub(n)..].to_vec(), s.native_rate, s.speech_frames * 16)
+                    let native = |at: usize| (at as u64 * u64::from(s.native_rate) / u64::from(RATE)) as usize;
+                    let to = from + PEEK_MAX;
+                    let audio = part(&s.native, native(from), native(to));
+                    (audio, s.native_rate, part(&s.voiced, from / FRAME, to / FRAME))
                 });
                 // Resample outside the lock so the capture callback never waits on it.
-                let _ = reply.send(snap.map(|(tail, rate, speech_ms)| (resample_to_16k(&tail, rate), speech_ms)));
+                let _ = reply
+                    .send(snap.map(|(native, rate, voiced)| Peek { samples: resample_to_16k(&native, rate), voiced }));
             }
             Cmd::Cancel => active = None,
         }
     }
+}
+
+fn part<T: Copy>(all: &[T], from: usize, to: usize) -> Vec<T> {
+    all[from.min(all.len())..to.min(all.len())].to_vec()
 }
 
 impl Shared {
@@ -166,6 +186,7 @@ impl Shared {
             native_rate,
             vad_tail: Vec::with_capacity(FRAME * 2),
             resample_pos: 0.0,
+            voiced: Vec::new(),
             speech_frames: 0,
             any_speech: false,
             quiet_since_speech_ms: 0,
@@ -237,8 +258,9 @@ fn open_stream(
             s.resample_pos = pos - mono.len() as f64;
             while s.vad_tail.len() >= FRAME {
                 let frame: Vec<f32> = s.vad_tail.drain(..FRAME).collect();
-                let score = vad.lock().unwrap().predict_f32(&frame);
-                if score >= VOICE_THRESHOLD {
+                let voiced = vad.lock().unwrap().predict_f32(&frame) >= VOICE_THRESHOLD;
+                s.voiced.push(voiced);
+                if voiced {
                     s.speech_frames += 1;
                     s.any_speech = true;
                     s.quiet_since_speech_ms = 0;
@@ -376,6 +398,13 @@ mod tests {
         assert!((out.len() as i64 - 8_000).abs() < 64);
         let same = vec![0.1; 100];
         assert_eq!(resample_to_16k(&same, 16_000), same);
+    }
+
+    #[test]
+    fn part_of_a_recording_stops_at_its_end() {
+        assert_eq!(part(&[1, 2, 3, 4], 1, 3), vec![2, 3]);
+        assert_eq!(part(&[1, 2, 3, 4], 3, 9), vec![4]);
+        assert_eq!(part(&[1, 2, 3, 4], 7, 9), Vec::<i32>::new());
     }
 
     #[test]

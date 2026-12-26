@@ -36,6 +36,16 @@ const SILENCE_PHRASES: &[&str] = &[
 /// `speech_ms` is how much voiced audio the VAD detected; phrase-level hallucination filtering
 /// only applies to near-silent clips, so a user genuinely saying "thank you" still gets it.
 pub fn clean(text: &str, speech_ms: u32) -> Option<String> {
+    clean_loops(text, speech_ms, 3)
+}
+
+/// [`clean`] for the live words, where only long loops are collapsed. A short one is likely real
+/// ("no no no"), and turning it into one word between two guesses would shift the words after it.
+pub fn clean_live(text: &str, speech_ms: u32) -> Option<String> {
+    clean_loops(text, speech_ms, 9)
+}
+
+fn clean_loops(text: &str, speech_ms: u32, min_words: usize) -> Option<String> {
     let t = ANNOTATION.replace_all(text, " ");
     let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
     if !t.chars().any(char::is_alphanumeric) {
@@ -52,12 +62,13 @@ pub fn clean(text: &str, speech_ms: u32) -> Option<String> {
     if speech_ms < 700 && SILENCE_PHRASES.contains(&key.as_str()) {
         return None;
     }
-    Some(collapse_loops(&t))
+    Some(collapse_loops(&t, min_words))
 }
 
 /// "and then and then and then and then" → "and then". A phrase of 1 to 25 words repeated
-/// 3+ times in a row is a decoder loop, not speech (whole sentences loop too).
-pub fn collapse_loops(text: &str) -> String {
+/// 3+ times in a row, `min_words` or more altogether, is a decoder loop, not speech (whole
+/// sentences loop too).
+fn collapse_loops(text: &str, min_words: usize) -> String {
     let words: Vec<&str> = text.split(' ').collect();
     let norm = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
     let mut out: Vec<&str> = Vec::with_capacity(words.len());
@@ -72,7 +83,7 @@ pub fn collapse_loops(text: &str) -> String {
             while i + n * (reps + 1) <= words.len() && same(i, i + n * reps) {
                 reps += 1;
             }
-            if reps >= 3 {
+            if reps >= 3 && n * reps >= min_words {
                 out.extend_from_slice(&words[i..i + n]);
                 i += n * reps;
                 continue 'outer;
@@ -109,11 +120,13 @@ mod tests {
 
     #[test]
     fn collapses_decoder_loops_but_keeps_double_words() {
-        assert_eq!(collapse_loops("and then and then and then and then we left"), "and then we left");
-        assert_eq!(collapse_loops("no no no no"), "no");
-        assert_eq!(collapse_loops("very very good"), "very very good");
+        assert_eq!(collapse_loops("and then and then and then and then we left", 3), "and then we left");
+        assert_eq!(collapse_loops("no no no no", 3), "no");
+        assert_eq!(collapse_loops("very very good", 3), "very very good");
+        assert_eq!(clean_live("No no no I said stop", 2000).as_deref(), Some("No no no I said stop"));
+        assert_eq!(clean_live(&"a bit more ".repeat(6), 2000).as_deref(), Some("a bit more"));
         // Seen in a real dictation: a nine-word sentence looped and all copies were pasted.
         let s = "I am not entirely sure how the export works.";
-        assert_eq!(collapse_loops(&format!("{s} {s} {s} {s} Thanks.")), format!("{s} Thanks."));
+        assert_eq!(collapse_loops(&format!("{s} {s} {s} {s} Thanks."), 3), format!("{s} Thanks."));
     }
 }

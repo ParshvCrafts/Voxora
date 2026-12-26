@@ -19,6 +19,8 @@ impl OpenAiCompat {
     pub fn new(base_url: &str, model: &str) -> Self {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_millis(500))
+            // Never reuse a connection close to the 5 s after which llama-server drops idle ones.
+            .pool_idle_timeout(Duration::from_secs(2))
             .no_proxy() // localhost traffic must never go through a system proxy
             .build()
             .expect("static reqwest config");

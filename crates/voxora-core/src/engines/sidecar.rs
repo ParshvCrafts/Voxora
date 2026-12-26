@@ -33,6 +33,8 @@ impl Sidecar {
     pub fn new(spec: Spec, on_spawn: Option<SpawnHook>) -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_millis(800))
+            // See WhisperClient::new: a reused connection can be dead and look like a dead server.
+            .pool_max_idle_per_host(0)
             .no_proxy()
             .build()
             .expect("static reqwest config");

@@ -276,3 +276,27 @@ the screens are recreated and the output is real. Claims and sources: `video/vid
 README `demo.gif` was still the old v2 layout, so it is now cut from v3 (email and code scenes).
 **Pace (owner):** the first 44 s cut was too fast to read. Now 73 s, with reading time computed per text
 and a still end card of about 10 s; the music was re-cut to match.
+
+## D27: Live words are append-only, and nothing stops them early (2026-12-26)
+Owner report: the live words stop after a few seconds, and the text keeps shifting. Both reproduced.
+**Why they stopped:** D19 switched them off for the rest of a dictation after one guess over 700 ms.
+The logs show that in 39 dictations over two days, on a GPU: the first guess after an idle spell, or
+any load, is enough. Any failed request also ended them, without a log line. One such failure was
+ours: whisper-server closes idle connections after 5 s and the client reused them (7 of 24 requests
+failed around that mark, 0 of 348 after the fix). It hit the real transcription too, which then
+restarted the engine for nothing.
+**Why the text moved:** each guess covered the last 10 s and replaced everything, so the beginning
+kept changing and every line wrapped again; during a pause the words slid out.
+**Decision:** `live.rs` recognizes audio in segments with a fixed start, closed at pauses (at the
+quietest moment after 12 s without one). A word is locked once two guesses agree on it and another
+word follows ("local agreement", known from whisper_streaming); locked words never change. Newer
+words are grey. Silence is not recognized again. The card always has two lines, fills from the top
+left, and scrolls by whole lines, never back.
+**Never giving up:** the wait between guesses follows the engine's speed, failures are retried with
+backoff, and a dead engine is restarted during the dictation. A guess under way at release is
+dropped, which makes whisper-server abandon it. Each dictation logs counts and times, never words.
+**Checked:** `examples/live_replay.rs` (real engine, recorded speech, also with 2.5 s added to each
+guess) and `scripts/e2e-live.mjs` (real app: 87 s of speech, 258 words, position of every locked word
+on every frame, engine killed halfway, silent mic, X, next dictation).
+**Trade-off:** a word locked wrong stays wrong on the card. The pasted text is not affected: it still
+comes from the full recording.

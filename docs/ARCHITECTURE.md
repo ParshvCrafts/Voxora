@@ -26,7 +26,7 @@ flowchart LR
 
 | Path | Role | Platform |
 |---|---|---|
-| `crates/voxora-core` | Normalizer, spoken-math parser, invariant guard, ASR filter, prompts, pipeline, gesture state machine, app-context rules, settings, SQLite store, whisper/LLM clients, sidecar supervisor, verified downloader, `bench_eval` | Any (no Win32) |
+| `crates/voxora-core` | Normalizer, spoken-math parser, invariant guard, ASR filter, prompts, pipeline, gesture state machine, live words, app-context rules, settings, SQLite store, whisper/LLM clients, sidecar supervisor, verified downloader, `bench_eval` | Any (no Win32) |
 | `src-tauri` | Mic capture + VAD, tray, IPC commands, orchestrator (`engine.rs`), plus four OS modules: `hotkey`, `inject`, `target`, `winutil` | Windows, macOS |
 | `src-tauri/src/mac/` | macOS versions of the four OS modules, selected with `#[cfg_attr(target_os = "macos", path = ...)]` | macOS |
 | `src/` | React UI: main window and the HUD | WebView2 / WKWebView |
@@ -50,6 +50,8 @@ flowchart LR
 1. **Key down** → snapshot the foreground app (exe, title, elevation), resolve the mode from app
    rules, show the pill, open the mic. (Both servers are warmed once at startup; a per-dictation
    keep-warm was measured and dropped, see D9.)
+   While recording, `live.rs` (D27) shows the words heard so far in a card above the pill. Display
+   only: the pasted text comes from the full recording.
 2. **Key up / tap again / VAD silence** → close the mic (the Windows mic indicator turns off),
    FFT-resample to 16 kHz.
 3. Less than 200 ms of voiced audio → "No speech detected", nothing sent anywhere.
@@ -74,6 +76,7 @@ flowchart LR
 | LLM timeout, crash, bad JSON, guard violation | The affected pieces stay as Stage 1 text, the rest is rewritten; llama-server is restarted if unhealthy |
 | GPU out of memory at start | Relaunch the server on CPU (`-ng` / `-ngl 0`) |
 | whisper-server error mid-dictation | Restart once and retry; else keep audio for tray → Retry |
+| Live words: slow, failed or timed out request | Slower pace or retry with backoff (0.5 to 4 s); a dead whisper-server is restarted during the dictation |
 | Elevated target / paste failure | Text stays on clipboard, pill says so, row marked `clipboard_only` |
 | Voxora crash | Servers are in a kill-on-close job object (no orphaned VRAM); text already in SQLite |
 | Corrupt settings file | Moved aside to `settings.invalid.json`, defaults loaded |

@@ -28,6 +28,7 @@ body.overlay-body {
 }
 
 .pill {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 12px;
@@ -85,8 +86,8 @@ body.overlay-body {
   40% { opacity: 1; }
 }
 
-/* Live caption card (D19): fixed width, at most two lines (62 px), so it never grows over the
-   app below. The newest words stay at the bottom; older lines scroll out of the top. */
+/* Live caption card (D21, D27): fixed width and always two lines (62 px), so it neither grows over
+   the app below nor changes shape while someone reads it. Older lines scroll out of the top. */
 .caption {
   position: relative;
   width: 420px;
@@ -109,13 +110,13 @@ body.overlay-body {
 }
 .caption.in { opacity: 1; transform: none; }
 .caption.in.dim { opacity: 0.55; }
-.caption .tail {
-  max-height: 42px;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  overflow: hidden;
+.caption .lines { height: 42px; overflow: hidden; }
+.caption .lines > div {
+  overflow-wrap: anywhere;
+  transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
+/* The newest words, which may still be corrected. */
+.caption .tentative { color: rgba(245, 245, 247, 0.62); }
 .close {
   position: absolute;
   top: 7px;
@@ -143,5 +144,5 @@ body.overlay-body {
 
 @media (prefers-reduced-motion: reduce) {
   .rec, .thinking span { animation: none; }
-  .pill, .caption { transition: none; }
+  .pill, .caption, .caption .lines > div { transition: none; }
 }
