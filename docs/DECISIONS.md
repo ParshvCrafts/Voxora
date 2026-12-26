@@ -266,3 +266,13 @@ in Clean mode, and the Technical and Math prompts had no example of one. Changes
   recapitalized (`kubectl` stays `kubectl`).
 Known gap: when the model expands a name ("Postgres" to "PostgreSQL") the guard still rejects that
 piece and the spoken words are pasted.
+
+## D26: Launch film v3 is a cinematic motion piece with recreated UI (2026-12-25)
+Owner: v2 was "very bad and not worth posting" (small screenshots, static cards, two examples).
+**Decision (owner):** UI rebuilt large in code with real engine output, music and effects, one colour
+per use case, 4:5 and 16:9. **Trade-off:** it is not literal screen footage, so `video/credits.md` says
+the screens are recreated and the output is real. Claims and sources: `video/video-v3.md`.
+**HUD (owner):** live words always sit in the card above the pill (D21), never beside the bars. The
+README `demo.gif` was still the old v2 layout, so it is now cut from v3 (email and code scenes).
+**Pace (owner):** the first 44 s cut was too fast to read. Now 73 s, with reading time computed per text
+and a still end card of about 10 s; the music was re-cut to match.

@@ -8,3 +8,6 @@ film/public/*.mp4
 film/public/*.wav
 speech2/out*/
 film/public/fonts/
+speech3/out*/
+film/public/icons/
+film/public/audio/

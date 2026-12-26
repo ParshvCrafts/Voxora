@@ -1,6 +1,22 @@
 # Demo video
 
-## v2 (current): silent launch film in Chrome
+## v3 (current): "Your voice is the light", 73 s, 4:5 and 16:9, with music
+
+Script, shot list and claims: `video-v3.md`. Post text: `linkedin-post.md`. Shots use story
+beats; `clock` in `film/public/showcase.json` maps them to film beats. Shots: `film/src/showcase/`.
+
+1. Demo lines: `python speech3/make.py`, then `python ~/.claude/skills/product-video/scripts/tts.py
+   speech3/script.json speech3/out --engine kokoro`, convert each to 16 kHz mono in `speech3/out16/`,
+   `python speech3/env.py`. With the app running: `bench_eval --cases video/speech3/cases.json --audio
+   video/speech3/out16 --runs 1 --detail --out video/speech3/audio-run.md` (the film shows this output).
+2. In `film/`: `npm install`; Geist and GeistMono (OFL, github.com/google/fonts) in `public/fonts/`;
+   app icons as SVG from simple-icons (v11 to v16) in `public/icons/`.
+3. `python sound.py <house-vibez.mp3>` (track: `credits.md`) writes the soundtrack.
+4. Check any beats in seconds: `node sheet.mjs Showcase45 out/sheet.jpg 6 0.4 12 26 43.5 88`.
+5. `bash render-v3.sh 45` and `bash render-v3.sh 169` (start them a few seconds
+   apart). Before: `node export-showcase-timeline.mjs` (reading-time gate). After: `qa_media.py`.
+
+## v2 (superseded): silent launch film in Chrome
 
 1. Speech: `python ~/.claude/skills/product-video/scripts/tts.py speech2/script.json speech2/out --engine kokoro`,
    then 16 kHz mono with a 1.2 s pink-noise lead as `speech2/out16/<id>.padded.wav` (see below for
@@ -61,4 +77,4 @@ ffmpeg -i clips/math.mkv -i clips/corr.mkv -i clips/code.mkv -i music/Wallpaper.
 ```
 
 Outputs in `film/out/`: `voxora-launch.mp4` (master, captions burned in), `voxora-launch.srt`,
-`voxora-demo.gif` (README loop), `timeline.json`, QA sheets.
+`voxora-demo.gif` (old README loop; the current one is cut from v3, email and code scenes), `timeline.json`, QA sheets.

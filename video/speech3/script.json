@@ -1,0 +1,20 @@
+{
+ "scenes": [
+  {
+   "id": "p1",
+   "text": "Hey, um, build me a landing page for my coffee shop, actually no, my bakery, and, uh, make it feel warm and cozy."
+  },
+  {
+   "id": "e1",
+   "text": "Hi Sarah, um, can we move our call to Tuesday, actually no, Thursday at 3 PM? I'll, uh, send the slides tonight."
+  },
+  {
+   "id": "m1",
+   "text": "The integral from negative infinity to infinity of e to the negative x squared dx equals square root of pi."
+  },
+  {
+   "id": "k6",
+   "text": "Add type hints to load underscore config in src slash utils dot py."
+  }
+ ]
+}
