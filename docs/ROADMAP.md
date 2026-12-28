@@ -1,52 +1,40 @@
 # Roadmap
 
-What is planned, roughly in order. Status is honest: nothing here is promised by a date. Want
-to help with one? Comment on its issue, or open one if it has none yet.
+What comes next, roughly in order. Want to help with one? Comment on its issue, or open one.
 
 ## Now
 
-- **Verify the macOS beta on real Macs.** Dictation works on CI Macs with a virtual
-  microphone; speed, real microphones and more apps still need a person. Reports via the "macOS test report" issue template.
-- **Real-voice benchmarks.** Today's numbers use synthesized voices. A small, consented set of
-  real recordings (accents, laptop mics, background noise) would make the accuracy numbers mean
-  more.
-- **Signed Windows builds** so SmartScreen stops warning (needs a free signing program such as
-  SignPath for open source, or a paid certificate).
+- **macOS out of beta.** It dictates in automated tests on Apple silicon; reports from real Macs
+  (use the "macOS test report" template) decide when the beta label goes.
+- **Real-voice benchmarks.** A small, consented set of recordings with different accents and
+  microphones, next to today's synthesized speech.
+- **Signed installers**, so Windows and macOS open them without a warning.
 
 ## Next
 
-- **Linux (X11 first, then Wayland).** The engine is portable; the four OS modules (`hotkey`,
+- **Linux** (X11 first, then Wayland). The engine is portable; the four OS modules (`hotkey`,
   `inject`, `target`, `winutil`) need Linux versions.
-- **AMD and Intel GPUs.** Today they fall back to the processor. llama.cpp publishes Vulkan builds;
-  whisper.cpp does not, so its server would have to be built in CI, as for macOS.
-- **More languages.** Whisper large-v3-turbo is multilingual; the rules and the rewrite prompts
-  are English-only today.
-- **Opt-in update check.** One request to GitHub's releases API, off by default, so Voxora stays
-  offline unless asked.
-- **Live text in the app itself (like Win+H).** Today the live preview is in the HUD (D19).
-  Writing uncommitted text straight into the focused app needs a Text Services Framework text
-  service on Windows and an input method on macOS.
-- **Microphone level meter in Settings**, so a wrong or muted mic is obvious before dictating.
+- **AMD and Intel GPUs** through Vulkan builds of llama.cpp and whisper.cpp.
+- **More languages.** Whisper large-v3-turbo is multilingual; the rules and rewrite prompts are
+  English today.
+- **Opt-in update check**, off by default, so Voxora stays offline unless asked.
+- **Live text in the app itself**, using a Text Services Framework service on Windows and an input
+  method on macOS.
+- **Microphone level meter in Settings.**
 
 ## Good first issues
 
 Small, well-scoped, mostly in `crates/voxora-core` (pure Rust, testable without a GPU):
 
-- **Settings file validation on load:** a hand-edited `settings.json` with an out-of-range value
-  should fall back for that field only, not fail later (`crates/voxora-core/src/settings.rs`).
-- **Quieter HUD between back-to-back dictations:** a notice from an earlier dictation ("No
-  speech detected") can briefly replace the pill of the one being recorded (`engine.rs`,
-  `process`).
+- **Per-field fallback for `settings.json`:** an out-of-range value should reset that field only
+  (`settings.rs`).
 - **More spoken symbols and units** in `normalize.rs`, each with a test.
-- **Spoken casing commands with natural voices:** Whisper often writes "camel case get user by
-  id" as "camelCase, get userbyid" or "snakeCaseMax retries"; the rules in `normalize.rs`
-  (`identifier_commands`) only handle the spaced and fully merged forms.
-- **Clear the "No sound from the mic" warning once sound arrives:** a mic that wakes up late
-  (some Bluetooth headsets) keeps the warning on the HUD for the whole dictation (`engine.rs`,
-  `DeadMic`).
+- **More spoken casing commands** ("camel case get user by id") in `identifier_commands`
+  (`normalize.rs`).
+- **Clear the "No sound from the mic" hint** as soon as sound arrives (`engine.rs`, `DeadMic`).
 
 ## Not planned
 
-- Cloud transcription or cloud AI by default. Voxora stays local-first; an OpenAI-compatible
-  endpoint you run yourself is already supported.
+- Cloud transcription or cloud AI by default. An OpenAI-compatible server you run yourself is
+  already supported.
 - Accounts, telemetry or analytics.

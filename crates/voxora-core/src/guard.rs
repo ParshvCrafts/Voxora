@@ -586,7 +586,7 @@ mod tests {
         assert_eq!(check("alpha plus beta", r"\alpha + \beta", Mode::Math), Ok(()));
     }
 
-    /// D22: these all passed the old guard, whose only length rule was "at least 40%".
+    /// These all passed the old guard, whose only length rule was "at least 40%".
     #[test]
     fn rejects_summaries_and_dropped_clauses() {
         let raw = "The hose does not reach the back beds and I was carrying heavy buckets every single morning, so I want \

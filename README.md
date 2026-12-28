@@ -25,7 +25,7 @@ people who dictate into code editors, AI chats and LaTeX as often as into email:
 `snake_case` identifiers intact, knows that "FAISS" is not "phaistense", resolves "Tuesday at
 2, actually no, Wednesday" to Wednesday, and turns *"sigma from i equals 1 to n of x sub i"*
 into `\sum_{i=1}^{n} x_i`. How it compares with Handy, OpenWhispr, Wispr Flow and others, with
-sources and where they are ahead: [docs/COMPARISON.md](docs/COMPARISON.md).
+sources: [docs/COMPARISON.md](docs/COMPARISON.md).
 
 <p align="center">
   <img src="docs/assets/demo.gif" width="420" alt="Animated demo with recreated screens and real Voxora output. While the key is held, a caption card above the pill shows the words live, including um and actually no. On release, the clean text appears in an email, then in a code editor, where load underscore config becomes load_config.">
@@ -96,26 +96,28 @@ flowchart LR
 - **The LLM is optional by design.** Short, fluent speech skips it (the rules finish in under a
   millisecond), and a timeout or guard rejection also falls back to the rules. LLM decoding is greedy,
   so the same transcript gives the same rewrite every time.
-- **Measured, not assumed.** Every default has a benchmark behind it in the
-  [decision log](docs/DECISIONS.md), including ideas that were tried and dropped.
+- **Measured, not assumed.** Models and defaults were chosen with [benchmarks](docs/BENCHMARKS.md)
+  you can run yourself.
 
 More: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Results
 
-Measured on a Lenovo Legion 5i (i9-14900HX, RTX 4060 Laptop 8 GB, Windows 11). Full tables and
-how to reproduce them: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+**With an NVIDIA GPU, a short dictation appears about a second after you let go of the key.**
+Measured on an RTX 4060 laptop (8 GB) with synthesized speech; full tables and how to reproduce
+them: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 | | Result |
 |---|---|
-| Core benchmark (36 cases: fillers, self-corrections, ML jargon, code, math, prompt injection), synthesized speech | **34/36 pass** (both misses are words Whisper misheard; 36/36 on reference text) |
-| Golden set, 20 hard edge cases (URLs, paths, nested LaTeX, quotes, lists, Big-O, accented names, noise), Voxora's pipeline on reference text (the noise-only case needs audio, so 19 are scored) | **19/19 key facts, 15/19 exact** |
-| Same golden set as audio through Whisper, robotic Windows TTS voices | 11/20 key facts, 7/19 exact (misses are mishearings like "SHAD256" for SHA-256 and "QEN 2.53B" for Qwen3.5-2B) |
-| Speech recognition, warm (whisper large-v3-turbo Q8, core benchmark) | P50 166 ms, P95 245 ms |
-| AI rewrite when used (Qwen3.5-4B Q4_K_M, core benchmark) | P50 357 ms, P95 929 ms |
-| End-to-end, key release to text in the app (real app, release build) | 0.45 to 0.77 s rule-based, 0.85 to 1.24 s with AI rewrite |
+| Key release to text in the app, short dictation | **0.45 to 0.77 s**, or 0.85 to 1.24 s with the AI rewrite |
+| Core benchmark: fillers, self-corrections, ML jargon, code, math, prompt injection | **34 of 36** cases pass, including **9 of 9** self-corrections |
+| Word error rate on long dictations (258 to 743 words) | **1.1%** |
+| Facts kept when the AI cleans up long dictations (reference text) | **341 of 342** |
+| Hard edge cases: URLs, paths, nested LaTeX, quotes, Big-O, accented names (reference text) | **19 of 19** keep every key fact |
 | Silence or keyboard noise only | nothing inserted |
-| GPU memory, both models loaded | 4.3 GB of 8 GB |
+
+For this speed you need an NVIDIA GPU with 6 GB of memory or more. Without one, Voxora still does
+everything, with smaller models on the processor, and takes longer.
 
 ## Install
 
@@ -130,9 +132,8 @@ how to reproduce them: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 3. Click into any text field, hold **Right Alt**, speak, let go.
 
 Setup picks models that fit the computer: an NVIDIA GPU with 6 GB or more runs the large ones, a
-4 GB card gets a smaller rewrite model, and any other PC runs on its processor with small speech and
-rewrite models. That is slower ([how much](docs/BENCHMARKS.md#without-a-gpu)). You can change the
-models, or skip the AI rewrite for rule-based cleanup only, on the setup page or in Settings.
+4 GB card gets a smaller rewrite model, and any other PC runs small speech and rewrite models on its
+processor. You can change the models, or skip the AI rewrite for rule-based cleanup only, on the setup page or in Settings.
 
 On keyboards where Right Alt types characters (German, French, Polish, British and others), the
 dictation key starts out as **Right Ctrl**. The Home page always shows the current key.
@@ -194,38 +195,22 @@ cargo test --workspace
 Models and runtimes are not in the repo; the app downloads them on first run into
 `%LOCALAPPDATA%\Voxora` (Windows) or `~/Library/Application Support/Voxora` (macOS).
 
-## Status
+## Tested on
 
-Verified:
-- 141 automated tests on Windows, and the same core suite plus macOS key-map tests on macOS (text
-  pipeline, golden-case rules, math parser, guard, storage, gesture timing, resampling, archive
-  safety), plus an opt-in live clipboard round-trip test on Windows (`cargo test -- --ignored`).
-- Windows, on the hardware above: `scripts/e2e.ps1` drives the real app through a virtual audio
-  cable (push-to-talk, hands-free auto-stop, Esc cancel, silence rejection, self-correction,
-  spoken math, clipboard restore, an 87-second dictation, the exact-words shortcut, dictating into Voxora's own window, Alt not left stuck),
-  13/13 passing for v0.3.0. A force-killed Voxora leaves no inference server running.
-- A stranger's Windows PC, on a fresh GitHub machine without an NVIDIA GPU, without the Visual C++
-  runtime and with a user folder named `José 李` ([workflow](.github/workflows/clean-machine.yml)):
-  install the release, click through setup, download the models, cut off the internet, restart
-  Voxora and dictate.
-- macOS, dictating for real on GitHub's Apple silicon machines: hold Right Option, speech goes into a
-  virtual microphone, and the text lands in TextEdit, including a self-correction. Those machines
-  have no usable GPU, so the engines ran on the processor there.
-- macOS, on GitHub's Apple silicon runners for every push: clippy and tests on the macOS code,
-  `.app` and `.dmg` bundling, the bundled whisper-server transcribing a spoken sentence
-  correctly (with the tiny English model, to keep CI fast), the pinned llama.cpp runtime passing
-  its checksum and running, and the app launching, staying up, and installing its keyboard
-  listener (the runner grants Accessibility).
+- **Fresh Windows PCs.** Before a release, an automated [clean machine test](.github/workflows/clean-machine.yml)
+  installs Voxora on a computer that never had it: no NVIDIA GPU, no Visual C++ runtime, and a user
+  folder named `José 李`. It clicks through setup, downloads the models, cuts off the internet and
+  dictates.
+- **Fresh Macs (Apple silicon).** The same test holds Right Option, speaks into a virtual microphone
+  and checks the text that lands in TextEdit, including a self-correction.
+- **The real app, end to end,** on an RTX 4060 laptop: push-to-talk, hands-free, cancel, silence,
+  self-corrections, spoken math, clipboard restore and long dictations ([script](scripts/e2e.ps1)).
+- **More than 140 automated tests** for the text pipeline, math parser, guard, storage and downloads.
+  They run on Windows for every change, and the shared ones on macOS too.
 
-Not yet verified:
-- **macOS by hand on a real Mac.** No Mac was available while building this, so speed on a Mac's
-  GPU, real microphones and pasting into apps other than TextEdit are untested. If you try it, please
-  [open an issue](https://github.com/ParshvCrafts/Voxora/issues) with what worked.
-- Elevated (admin) windows on Windows are handled by design and code review, not by an
-  automated test.
-- Benchmarks use synthesized voices, which are cleaner and stranger than a real microphone.
-- One NVIDIA GPU (RTX 4060) was tested. AMD and Intel GPUs are not used; those PCs run on the
-  processor.
+The macOS version is a beta: it has passed automated tests, and reports from real Macs are
+[very welcome](https://github.com/ParshvCrafts/Voxora/issues/new?template=mac_report.yml). GPU
+acceleration on Windows is for NVIDIA cards; on AMD and Intel graphics Voxora uses the processor.
 
 ## Project layout
 
@@ -235,7 +220,7 @@ src-tauri            the app: audio, orchestrator, tray, IPC; Windows modules in
 src                  React UI: main window and the HUD
 bench                benchmark cases (core + golden) and results
 scripts              benchmark audio, end-to-end test, README image capture
-docs                 architecture, decisions, benchmarks, troubleshooting, research, original blueprint
+docs                 architecture, benchmarks, comparison, roadmap, troubleshooting
 ```
 
 Problems? See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).

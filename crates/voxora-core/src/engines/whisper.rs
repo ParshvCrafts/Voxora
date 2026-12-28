@@ -31,7 +31,7 @@ impl WhisperClient {
 
     /// `samples`: 16 kHz mono f32. `prompt` biases spelling toward the user's vocabulary.
     ///
-    /// Long recordings go in one part per request (D23). Given minutes of audio at once, Whisper
+    /// Long recordings go in one part per request. Given minutes of audio at once, Whisper
     /// feeds each 30 s window the text of the last one, so a single decoding loop spreads and
     /// swallows the speech after it. Separate requests cannot affect each other, and every part
     /// gets the vocabulary prompt.

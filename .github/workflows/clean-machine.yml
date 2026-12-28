@@ -9,7 +9,7 @@ on:
         description: Also test this published release (a tag), to compare
         default: ""
   push:
-    branches: ["launch-hardening", "release/**"]
+    branches: ["release/**"]
 
 concurrency:
   group: clean-machine-${{ github.ref }}

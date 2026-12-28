@@ -1,4 +1,4 @@
-//! Check the live words (D27) on recorded speech with the real speech engine, without a microphone:
+//! Check the live words on recorded speech with the real speech engine, without a microphone:
 //! the same code as the app, on a simulated clock (a guess takes as long as the engine took).
 //!
 //! Needs a running whisper-server.

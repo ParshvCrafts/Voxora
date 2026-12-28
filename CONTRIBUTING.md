@@ -7,7 +7,7 @@ bar for changes is "does it still work offline, privately, and fast?"
 ## Ways to help that matter most right now
 
 1. **Try it on a real Mac** and [report what happened](https://github.com/ParshvCrafts/Voxora/issues/new?template=mac_report.yml).
-   Automated tests dictate on a Mac in CI, but nobody has used it by hand yet.
+   Automated tests dictate on a Mac in CI; reports from real Macs take it out of beta.
 2. **Report a dictation that came out wrong.** Use the bug template, paste the raw and final
    text from History, and say which app and mode. These become benchmark cases.
 3. **Pick a [good first issue](https://github.com/ParshvCrafts/Voxora/labels/good%20first%20issue).**
@@ -43,8 +43,7 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 - **Never log what the user types or says.** Input handling may only look at the dictation key
   and Esc. Logs must not contain transcript text.
 - **Style:** `cargo fmt`, and no em dashes in UI copy or docs (use a comma, colon or period).
-- **Decisions:** if you change a default or pick between approaches, add a short entry to
-  [docs/DECISIONS.md](docs/DECISIONS.md) (append, do not rewrite) with the evidence.
+- **Changing a default?** Explain why in the pull request, with a measurement.
 - Changing accuracy-sensitive code (normalization, prompts, the guard)? Run `bench_eval` as
   described in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) and paste the before and after.
 

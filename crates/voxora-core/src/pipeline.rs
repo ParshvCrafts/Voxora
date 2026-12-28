@@ -12,7 +12,7 @@
 //!                               join ──► done
 //! ```
 //! A long dictation is edited in pieces because a small model summarizes long input, and so
-//! that one bad piece costs only its own polish (D22).
+//! that one bad piece costs only its own polish.
 
 use std::future::Future;
 use std::sync::LazyLock;

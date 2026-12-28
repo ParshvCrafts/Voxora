@@ -301,7 +301,7 @@ mod tests {
         assert_eq!(*SEEN.lock().unwrap(), vec![HotkeyEvent::Down { at_ms: 1 }, HotkeyEvent::Up { at_ms: 3 }]);
     }
 
-    /// D15: when a key-down never reached the hook, swallowing the lone key-up would leave
+    /// When a key-down never reached the hook, swallowing the lone key-up would leave
     /// Windows thinking Alt is held, turning every later keystroke into Alt+key.
     #[test]
     fn a_key_up_whose_down_we_never_saw_passes_through() {

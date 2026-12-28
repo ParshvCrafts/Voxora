@@ -39,7 +39,7 @@ use crate::inject::{self, PasteOptions};
 use crate::target::{self, Target};
 use crate::winutil;
 
-/// Live words (D27): the shortest and longest wait between two guesses. In between, the wait is as
+/// Live words: the shortest and longest wait between two guesses. In between, the wait is as
 /// long as the last guess took, so a slow engine is used at most half the time but never given up on.
 const LIVE_WAIT: (Duration, Duration) = (Duration::from_millis(350), Duration::from_secs(3));
 /// A guess that takes longer than this is abandoned and tried again.
@@ -186,7 +186,7 @@ pub struct Engine {
     overlay_hidden: AtomicBool,
     /// The pill says the mic is silent; cleared when sound arrives.
     dead_mic: AtomicBool,
-    /// The live preview has words to show this session, so the caption card is up (D19).
+    /// The live preview has words to show this session, so the caption card is up.
     preview_wide: AtomicBool,
     /// The user closed the card with its X: no more previews this session.
     preview_closed: AtomicBool,
@@ -313,8 +313,8 @@ impl Engine {
         crate::tray::refresh(&self.app);
     }
 
-    /// The window is only as big as what it shows (D16): compact for the dot and bars, wider for a
-    /// message, and taller for the live preview's caption card (D19). It takes clicks only while
+    /// The window is only as big as what it shows: compact for the dot and bars, wider for a
+    /// message, and taller for the live preview's caption card. It takes clicks only while
     /// the card (and its X) is up; otherwise clicks pass through to the app below.
     fn overlay(&self, kind: &'static str, message: Option<String>, hands_free: bool) {
         self.overlay_seq.fetch_add(1, Ordering::SeqCst);
@@ -517,7 +517,7 @@ impl Engine {
         self.session_live(id) && !self.preview_closed.load(Ordering::SeqCst)
     }
 
-    /// Live words (D27): while recording, recognize the newest stretch of audio again and again
+    /// Live words: while recording, recognize the newest stretch of audio again and again
     /// and show the words in the HUD. Display only: what gets pasted always comes from the full
     /// recording after release, through the rules and the rewrite. The words are never logged.
     fn spawn_live(self: &Arc<Self>, id: u64) {
@@ -1369,7 +1369,7 @@ const BLOCKED_HINT: &str = "Secure input is on: press Command+V";
 #[cfg(target_os = "macos")]
 const BLOCKED_REASON: &str = "secure keyboard entry is on (password field or terminal setting)";
 
-/// D7: llama.cpp needs the same CUDA 12.4 DLLs whisper.cpp ships; hard-link instead of a
+/// llama.cpp needs the same CUDA 12.4 DLLs whisper.cpp ships; hard-link instead of a
 /// second 391 MB download.
 fn link_cuda_runtime(p: &Paths) {
     let (w, l) = (p.runtime.join("whisper"), p.runtime.join("llama"));
@@ -1451,7 +1451,7 @@ fn asr_sidecar(p: &Paths, s: &Settings, gpu: bool) -> Sidecar {
 }
 
 fn llm_sidecar(p: &Paths, s: &Settings, gpu: bool, slots: usize) -> Sidecar {
-    // Long dictations are rewritten in pieces, several at once (D22). The context is shared
+    // Long dictations are rewritten in pieces, several at once. The context is shared
     // between slots, so a large dictionary in the prompt still fits. On a CPU the slots would
     // only slow each other down.
     let context = if slots > 1 { 8192 } else { 4096 };

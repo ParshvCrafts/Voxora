@@ -12,7 +12,7 @@ Settings → General → **Logs** opens the folder. Set `VOXORA_LOG=debug` for m
 | Speech / Rewrite status shows `error` | A server failed to start (often GPU memory used by a game or training job). | Voxora retries on CPU automatically. Free VRAM, then tray → **Restart engines**. |
 | First dictation after boot is slow | Models load into VRAM (~5–15 s) after login. | Wait for "ready" in the tray menu's status line or on the Home page. |
 | Right Alt no longer types @, { or € | On many keyboard layouts Right Alt is AltGr. New installs notice and use Right Ctrl; a layout added later is not noticed. | Settings → Keyboard → choose another key (e.g. Right Ctrl, F13). |
-| Dictation takes several seconds | Without an NVIDIA GPU everything runs on the processor. | Settings → Speech and rewriting: pick **Whisper small**, and turn off **AI rewrite** if you can do without it. |
+| Dictation feels slow | Without an NVIDIA GPU everything runs on the processor. | Settings → Speech and rewriting: pick **Whisper small**, and turn off **AI rewrite** if you can do without it. |
 | Home says speech recognition did not start | The reason is in brackets, and in `whisper-server.log`. | Click **Restart**. If it stays, attach the log to a [bug report](https://github.com/ParshvCrafts/Voxora/issues). Logs never contain your words. |
 | Windows blocks the installer with no "Run anyway" | Smart App Control (on some new Windows 11 PCs) blocks every unsigned app. | There is no exception for one app. Voxora cannot run while Smart App Control is on. |
 | Ctrl+Alt+V conflicts with Word/Excel Paste Special | Same shortcut. | Settings → Keyboard → change **Paste last dictation**. |

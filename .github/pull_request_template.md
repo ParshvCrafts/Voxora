@@ -11,4 +11,4 @@
 - [ ] `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && pnpm build` passes
 - [ ] A test fails without this change (or explain why none fits)
 - [ ] No transcript text or keystrokes are logged
-- [ ] No em dashes in UI copy or docs; DECISIONS.md entry added if a default changed
+- [ ] No em dashes in UI copy or docs; a changed default is explained above

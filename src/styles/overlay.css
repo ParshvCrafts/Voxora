@@ -86,7 +86,7 @@ body.overlay-body {
   40% { opacity: 1; }
 }
 
-/* Live caption card (D21, D27): fixed width and always two lines (62 px), so it neither grows over
+/* Live caption card: fixed width and always two lines (62 px), so it neither grows over
    the app below nor changes shape while someone reads it. Older lines scroll out of the top. */
 .caption {
   position: relative;

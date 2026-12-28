@@ -27,7 +27,7 @@ pub struct Asset {
     pub bytes: u64,
 }
 
-/// Pinned, verified 2026-11-23 (see docs/DECISIONS.md D2, D6).
+/// Pinned, verified 2026-11-23.
 pub const CATALOG: &[Asset] = &[
     Asset {
         id: "whisper-cuda",

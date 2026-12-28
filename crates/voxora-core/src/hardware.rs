@@ -1,4 +1,4 @@
-//! What this computer can run, and the settings that fit it (D29). The defaults suit a GPU with
+//! What this computer can run, and the settings that fit it. The defaults suit a GPU with
 //! 6 GB or more; on anything smaller they would make every dictation take many seconds.
 
 use crate::settings::{AsrSettings, LlmSettings, Settings};

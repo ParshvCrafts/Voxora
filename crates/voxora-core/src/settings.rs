@@ -115,7 +115,7 @@ pub struct AsrSettings {
     pub language: String,
     pub port: u16,
     pub use_gpu: bool,
-    /// Show the words in the HUD while recording (D19). Display only; the pasted text always
+    /// Show the words in the HUD while recording. Display only; the pasted text always
     /// comes from the full recording.
     pub live_preview: bool,
 }

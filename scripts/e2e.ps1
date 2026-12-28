@@ -127,7 +127,7 @@ Check "spoken math rendered" ($got.Contains([string][char]0x00B2)) $got
 }
 
 if ($Only -in "all", "long") {
-# 6. Long dictation (D22, D23), then its exact words (D24). Audio: gen-bench-audio.ps1 -Cases bench\long.json
+# 6. Long dictation, then its exact words. Audio: gen-bench-audio.ps1 -Cases bench\long.json
 function Squash([string]$s) { ($s -replace '\s+', ' ').Trim() }
 Focus-Box; $box.Text = ""
 [K]::Down($RALT); Pump 400
@@ -165,7 +165,7 @@ $form.Close()
 
 if ($Only -in "all", "window") {
 
-# 7. Voxora's own window (D15): Windows hides key-downs aimed at it from the hook, so the window
+# 7. Voxora's own window: Windows hides key-downs aimed at it from the hook, so the window
 # forwards them. Dictate into the Home "Try it" box, then check Alt is not left stuck down.
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type @"

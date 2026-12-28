@@ -1,8 +1,7 @@
 # Architecture
 
 Voxora is a Rust/Tauri desktop app that supervises two local inference servers and runs a
-deterministic text pipeline around them. Decisions and their evidence live in
-[DECISIONS.md](DECISIONS.md); the original research blueprint is [BLUEPRINT.md](BLUEPRINT.md).
+deterministic text pipeline around them.
 
 ```mermaid
 flowchart LR
@@ -49,20 +48,19 @@ flowchart LR
 ## Lifecycle (src-tauri/src/engine.rs)
 
 1. **Key down** → snapshot the foreground app (exe, title, elevation), resolve the mode from app
-   rules, show the pill, open the mic. (Both servers are warmed once at startup; a per-dictation
-   keep-warm was measured and dropped, see D9.)
-   While recording, `live.rs` (D27) shows the words heard so far in a card above the pill. Display
+   rules, show the pill, open the mic. Both servers are warmed once at startup.
+   While recording, `live.rs` shows the words heard so far in a card above the pill. Display
    only: the pasted text comes from the full recording.
 2. **Key up / tap again / VAD silence** → close the mic (the Windows mic indicator turns off),
    FFT-resample to 16 kHz.
 3. Less than 200 ms of voiced audio → "No speech detected", nothing sent anywhere.
-4. **Transcribe** in parts of at most 28 s, cut at pauses (D23) (whisper-server with its own Silero VAD and the user's glossary as the initial
-   prompt). On failure: restart the server once and retry; if that fails, keep the audio in RAM
+4. **Transcribe** in parts of at most 28 s, cut at pauses (whisper-server with its own Silero VAD and the user's
+   glossary as the initial prompt). On failure: restart the server once and retry; if that fails, keep the audio in RAM
    for "Retry".
 5. **Persist raw text** to SQLite (WAL, `synchronous=FULL`). From here, nothing can lose it.
 6. **Rewrite**: deterministic normalizer always runs. The LLM runs only when it can add value
    (disfluencies, corrections, long utterances, or styles like Professional), under a timeout,
-   with JSON-schema constrained output. Over 120 words it works in pieces (`chunk.rs`, D22). The
+   with JSON-schema constrained output. Over 120 words it works in pieces (`chunk.rs`). The
    guard rejects any piece that adds or drops numbers/identifiers, introduces proper nouns, loses a
    clause or a "not", or answers instead of rewriting; that piece is retried in halves, then kept
    as spoken.
@@ -75,7 +73,7 @@ flowchart LR
 | Failure | Behaviour |
 |---|---|
 | LLM timeout, crash, bad JSON, guard violation | The affected pieces stay as Stage 1 text, the rest is rewritten; llama-server is restarted if unhealthy |
-| No usable NVIDIA GPU (none, under 3.5 GB, or a driver older than 527.41) | CPU builds and small models, chosen once at first setup (`hardware.rs`, D29) |
+| No usable NVIDIA GPU (none, under 3.5 GB, or a driver older than 527.41) | CPU builds and small models, chosen once at first setup (`hardware.rs`) |
 | Port taken by another program | A free port is used instead |
 | GPU out of memory at start | Relaunch the server on CPU (`-ng` / `-ngl 0`) |
 | whisper-server error mid-dictation | Restart once and retry; else keep audio for tray → Retry |

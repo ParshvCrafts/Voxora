@@ -1,7 +1,7 @@
 // The floating pill. Never takes focus (Win32 WS_EX_NOACTIVATE is set by the Rust side); it only
 // renders state pushed from the engine. The dot and bars say "recording", a message says what
-// went wrong or changed (D16), and while recording a caption card above the pill shows the words
-// heard so far (D27). Those are a preview only: the pasted text comes from the full recording.
+// went wrong or changed, and while recording a caption card above the pill shows the words
+// heard so far. Those are a preview only: the pasted text comes from the full recording.
 import { StrictMode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";

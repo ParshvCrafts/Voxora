@@ -1,4 +1,4 @@
-//! Live words while speaking (D27). Pure logic: which stretch of audio to recognize next, and how
+//! Live words while speaking. Pure logic: which stretch of audio to recognize next, and how
 //! to turn successive guesses into text that a person can read while it grows.
 //!
 //! Two rules keep it readable. Audio is recognized in segments that start at a fixed point and

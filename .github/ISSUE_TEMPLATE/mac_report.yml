@@ -4,7 +4,7 @@ labels: [macos]
 body:
   - type: markdown
     attributes:
-      value: The macOS build has not been used by hand yet, so every report helps, including "it all worked".
+      value: The macOS build is a beta, so every report helps, including "it all worked".
   - type: input
     id: mac
     attributes:

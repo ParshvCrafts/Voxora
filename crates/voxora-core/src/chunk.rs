@@ -1,7 +1,7 @@
 //! Split a long dictation into pieces a small local model can edit without summarizing.
 //!
 //! A 4B model asked to rewrite 500 words starts dropping sentences; asked for 80 words at a
-//! time it does not (D22). Pieces end at sentence ends, prefer to start where the speaker
+//! time it does not. Pieces end at sentence ends, prefer to start where the speaker
 //! changes topic, and never separate a correction from what it corrects.
 
 use std::sync::LazyLock;

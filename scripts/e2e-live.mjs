@@ -1,4 +1,4 @@
-// End-to-end test of the live words (D27) in the real app: key hook -> WASAPI capture -> VAD ->
+// End-to-end test of the live words in the real app: key hook -> WASAPI capture -> VAD ->
 // whisper-server -> overlay window, reading every word's position in the overlay on every frame.
 //
 // Safe to run while someone uses the PC: it starts a separate test copy of Voxora with its own app
