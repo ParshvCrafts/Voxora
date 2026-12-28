@@ -10,8 +10,9 @@ HF=https://huggingface.co
 curl -sSfL -o "$DATA/models/ggml-small.en-q8_0.bin" $HF/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q8_0.bin &
 curl -sSfL -o "$DATA/models/ggml-silero-v6.2.0.bin" $HF/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin &
 wait
+# CPU: the virtual GPU of a CI Mac takes 31 s for 2 s of audio.
 cat > "$DATA/settings.json" <<J
-{"asr":{"model":"ggml-small.en-q8_0.bin"},"llm":{"enabled":false},"onboarded":true,"tuned":true,"autostart":false}
+{"asr":{"model":"ggml-small.en-q8_0.bin","use_gpu":false},"llm":{"enabled":false},"onboarded":true,"tuned":true,"autostart":false}
 J
 grant() { # service, database
   sudo sqlite3 "$2" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier) VALUES ('$1','dev.voxora.desktop',0,2,3,1,'UNUSED');"
