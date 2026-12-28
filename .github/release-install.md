@@ -7,8 +7,8 @@ Installer package, for managed installs.
 
 **macOS 13.3+ on Apple silicon (beta):** download `Voxora_*_aarch64.dmg` and drag Voxora to
 Applications. The app is not notarized: open it once, then go to **System Settings > Privacy &
-Security** and click **Open Anyway**. After an update, turn Voxora off and on again under
-**Accessibility**.
+Security** and click **Open Anyway**. After an update, click **Open System Settings** in
+Voxora's banner and turn Voxora on again under **Accessibility**.
 
 **Check a download:** compare `certutil -hashfile <file> SHA256` (Windows) or
 `shasum -a 256 <file>` (macOS) with `SHA256SUMS.txt`.

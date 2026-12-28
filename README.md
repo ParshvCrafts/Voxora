@@ -171,8 +171,9 @@ Settings. Closing the window keeps it running in the tray; **Settings > Quit Vox
 
 Download the new installer from [Releases](https://github.com/ParshvCrafts/Voxora/releases) and
 run it over the current install; models, history and settings are kept. Your version is shown
-under **Settings > About**. On macOS, replace the app in Applications, then turn Voxora off and
-on again under **Accessibility** (macOS ties the permission to the exact app build).
+under **Settings > About**. On macOS, replace the app in Applications, then click
+**Open System Settings** in Voxora's banner and turn Voxora on again under **Accessibility** (macOS
+ties the permission to the exact app build).
 
 ### Uninstalling
 
@@ -200,12 +201,13 @@ Models and runtimes are not in the repo; the app downloads them on first run int
 - **Fresh Windows PCs.** Before a release, an automated [clean machine test](.github/workflows/clean-machine.yml)
   installs Voxora on a computer that never had it: no NVIDIA GPU, no Visual C++ runtime, and a user
   folder named `José 李`. It clicks through setup, downloads the models, cuts off the internet and
-  dictates.
+  dictates. It also takes the graphics card away between two dictations, and checks that the text
+  still arrives.
 - **Fresh Macs (Apple silicon).** The same test holds Right Option, speaks into a virtual microphone
   and checks the text that lands in TextEdit, including a self-correction.
 - **The real app, end to end,** on an RTX 4060 laptop: push-to-talk, hands-free, cancel, silence,
   self-corrections, spoken math, clipboard restore and long dictations ([script](scripts/e2e.ps1)).
-- **More than 140 automated tests** for the text pipeline, math parser, guard, storage and downloads.
+- **More than 150 automated tests** for the text pipeline, math parser, guard, storage and downloads.
   They run on Windows for every change, and the shared ones on macOS too.
 
 The macOS version is a beta: it has passed automated tests, and reports from real Macs are

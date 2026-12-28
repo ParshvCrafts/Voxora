@@ -584,7 +584,7 @@ mod tests {
         // Take the hook away, like Windows does.
         unsafe { UnhookWindowsHookEx(HHOOK(HOOK.load(Ordering::SeqCst) as *mut _)) }.unwrap();
         assert_eq!(tap(0), 0, "the hook is really gone");
-        std::thread::sleep(LOOK * SUSPECT_AFTER * 5 / 2);
-        assert_eq!(tap(0), 2, "and comes back by itself");
+        // The user keeps trying: only input without a key seen makes the hook suspect.
+        assert!((0..20).any(|_| tap(0) == 2), "and comes back by itself");
     }
 }
