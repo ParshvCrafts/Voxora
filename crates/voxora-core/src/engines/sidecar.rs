@@ -7,6 +7,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use futures_util::future::BoxFuture;
+
 #[derive(Debug, Clone)]
 pub struct Spec {
     pub name: &'static str,
@@ -148,6 +150,26 @@ impl Sidecar {
     }
 }
 
+/// Run `attempt`; if it fails, run the next repair and try again, until one works or none is left.
+/// A repair that itself fails counts as a failed attempt.
+pub async fn with_repairs<'a, T, R>(
+    attempt: impl Fn() -> BoxFuture<'a, Result<T, String>>,
+    repairs: impl IntoIterator<Item = R>,
+    repair: impl Fn(R) -> BoxFuture<'a, Result<(), String>>,
+) -> Result<T, String> {
+    let mut last = attempt().await;
+    for r in repairs {
+        if last.is_ok() {
+            break;
+        }
+        last = match repair(r).await {
+            Ok(()) => attempt().await,
+            Err(e) => Err(e),
+        };
+    }
+    last
+}
+
 /// whisper-server logs about 2 KB per request and live words make several a second: 24 MB in half
 /// a day of use. Nothing else stops it while Voxora runs for weeks.
 const MAX_LOG: u64 = 16 << 20;
@@ -177,6 +199,36 @@ impl Drop for Sidecar {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[tokio::test]
+    async fn repairs_go_on_until_one_works() {
+        let done = Mutex::new(Vec::new());
+        let run = async |works_after: &'static str, broken: &'static str| {
+            done.lock().unwrap().clear();
+            let done = &done;
+            let r = with_repairs(
+                || {
+                    Box::pin(
+                        async move { done.lock().unwrap().contains(&works_after).then_some("text").ok_or("no".into()) },
+                    )
+                },
+                ["restart", "cpu"],
+                |r| {
+                    Box::pin(async move {
+                        done.lock().unwrap().push(r);
+                        if r == broken { Err(format!("{r} failed")) } else { Ok(()) }
+                    })
+                },
+            )
+            .await;
+            (r, done.lock().unwrap().join(" "))
+        };
+        assert_eq!(run("restart", "").await, (Ok("text"), "restart".into()));
+        // The lost GPU: restarting does not help, or fails itself. The CPU still gets its turn.
+        assert_eq!(run("cpu", "").await, (Ok("text"), "restart cpu".into()));
+        assert_eq!(run("cpu", "restart").await, (Ok("text"), "restart cpu".into()));
+        assert_eq!(run("never", "cpu").await, (Err("cpu failed".into()), "restart cpu".into()));
+    }
 
     #[test]
     fn a_log_is_emptied_while_its_writer_goes_on() {

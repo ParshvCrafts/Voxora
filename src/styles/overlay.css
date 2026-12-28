@@ -61,6 +61,8 @@ body.overlay-body {
 @keyframes breathe {
   50% { opacity: 0.45; }
 }
+.starting .rec { background: rgba(255, 255, 255, 0.4); }
+.starting .bars span { opacity: 0.25 !important; }
 .lock { color: rgba(255, 255, 255, 0.6); margin-left: -4px; flex: none; }
 
 .bars { display: inline-flex; align-items: center; gap: 3px; height: 24px; }

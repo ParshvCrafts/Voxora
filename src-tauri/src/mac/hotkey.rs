@@ -127,6 +127,11 @@ pub fn accessibility_granted() -> bool {
 /// Shows the system prompt that adds Voxora to Privacy & Security > Accessibility, and opens
 /// that pane so the user can flip the switch.
 pub fn request_permission() {
+    if !accessibility_granted() {
+        // After an update the switch can be on while macOS still means the old version, and turning
+        // it off and on does not help. Removing our own entry makes the question below work again.
+        let _ = std::process::Command::new("tccutil").args(["reset", "Accessibility", "dev.voxora.desktop"]).status();
+    }
     unsafe {
         let key = CFString::wrap_under_get_rule(kAXTrustedCheckOptionPrompt);
         let opts = CFDictionary::from_CFType_pairs(&[(key.as_CFType(), CFBoolean::true_value().as_CFType())]);

@@ -28,6 +28,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests
         run: cargo test --workspace
+      - name: Tests that use the real keyboard hook, clipboard and proxy settings
+        run: cargo test --workspace -- --ignored real_ --test-threads=1
 
   macos:
     # Apple silicon. No Mac was available during development, so this job is the macOS proof:

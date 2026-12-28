@@ -1,5 +1,5 @@
 # Captures README images from the real running app (release build started with
-# VOXORA_TEST_INJECTED=1 and the mic set to VB-Audio "CABLE Output").
+# the mic set to VB-Audio "CABLE Output").
 #   docs/assets/home.png     the settings window
 #   docs/assets/overlay.png  the pill while listening (dictation is cancelled with Esc, so
 #                            nothing is pasted anywhere)

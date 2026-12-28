@@ -19,6 +19,11 @@ fn on_ns_window(w: &WebviewWindow, f: impl FnOnce(&NSWindow) + Send + 'static) {
     });
 }
 
+/// macOS delivers silence instead of an error when the user did not allow the microphone.
+pub fn mic_blocked() -> Option<&'static str> {
+    None
+}
+
 /// Float above everything, on every Space and over full-screen apps, and let clicks through.
 pub fn make_overlay(w: &WebviewWindow) {
     on_ns_window(w, |ns| {

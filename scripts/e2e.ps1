@@ -2,14 +2,14 @@
 # rewrite -> clipboard paste into a real Win32 text box -> clipboard restore -> SQLite history.
 #
 # Run it while nobody is using the PC: the app pastes into whatever window has focus.
-# Needs: VB-Audio Virtual Cable; Voxora (debug or release build) started with VOXORA_TEST_INJECTED=1 and
+# Needs: VB-Audio Virtual Cable; Voxora (debug or release build) started with
 # its microphone set to "CABLE Output"; bench audio generated (scripts/gen-bench-audio.ps1).
 # -Out: the cable's playback endpoint (its name varies by driver install, e.g. "Speakers (2- VB-Audio Virtual Cable)").
 # -Only: run one part (the long dictation alone plays for about 100 s).
 # To keep test dictations out of your own history and settings, start Voxora with LOCALAPPDATA set to
 # a folder whose Voxora\models and Voxora\runtime are junctions to the real ones.
 param([string]$Audio = "$PSScriptRoot\..\bench\audio", [string]$Out = "CABLE Input",
-  [ValidateSet("all", "short", "long", "window")][string]$Only = "all",
+  [ValidateSet("all", "short", "long", "window", "lostgpu")][string]$Only = "all",
   [int]$Wait = 8000)   # how long to wait for the text (ms): raise it on a PC without a GPU
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -160,6 +160,16 @@ Check "Ctrl+Alt+R pastes the exact words of a long dictation" ($exact -match "Ra
 $box.Text = ""; Shortcut 0x56; $again = WaitText ""; Pump 600
 Check "Ctrl+Alt+V pastes the final text" ((Squash $again) -eq (Squash $final)) "$(($again -split '\s+').Count) words"
 Write-Host "--- final`n$final`n--- exact`n$exact"
+}
+if ($Only -eq "lostgpu") {
+# The engine (src-tauri/examples/lost_gpu_server.rs) stops working on the GPU: the words must still arrive.
+foreach ($n in 1, 2) {
+  Focus-Box; $box.Text = ""
+  [K]::Down($RALT); Pump 400
+  & $player "$Audio\corr-01.wav" $Out | Out-Null
+  Pump 300; Assert-Focus; [K]::Up($RALT)
+  Check "dictation $n after the GPU is lost" ((WaitText "") -match "processor took over") $box.Text
+}
 }
 $form.Close()
 

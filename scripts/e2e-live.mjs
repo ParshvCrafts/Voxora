@@ -5,9 +5,10 @@
 // id, data folder, ports and dictation key (F20), and always cancels with Esc, so nothing is pasted.
 // Needs VB-Audio Virtual Cable and bench audio (scripts/gen-bench-audio.ps1), and the test copy:
 //   pnpm tauri build --debug --no-bundle --config '{"identifier":"dev.voxora.e2etest","productName":"VoxoraE2E"}'
-//   node scripts/e2e-live.mjs <path to that exe> <empty work folder> [long|recover|states]
+//   node scripts/e2e-live.mjs <path to that exe> <empty work folder> [long|recover|states|gpu]
+// "gpu" is not part of "all": it swaps the speech engine for a stand-in (example lost_gpu_server).
 import { spawn, execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, symlinkSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const [exe, workArg, only = "all"] = process.argv.slice(2);
@@ -20,11 +21,17 @@ mkdirSync(data, { recursive: true });
 // Models are only read, so a link will do. The app writes into runtime (C++ runtime files), so that one is a copy.
 if (!existsSync(join(data, "models"))) symlinkSync(join(real, "models"), join(data, "models"), "junction");
 cpSync(join(real, "runtime/whisper"), join(data, "runtime/whisper"), { recursive: true });
+const engine = join(data, "runtime/whisper");
+if (only === "gpu") {
+  for (const f of ["gpu-lost", "gpu-gone"]) rmSync(join(engine, f), { force: true });
+  cpSync(join(root, "target/debug/examples/lost_gpu_server.exe"), join(engine, "whisper-server.exe"));
+}
 writeFileSync(join(data, "settings.json"), JSON.stringify({
   hotkey: { dictation_key: "F20" }, asr: { port: ASR_PORT }, llm: { enabled: false },
   audio: { device: "CABLE Output (VB-Audio Virtual Cable)" }, history: { enabled: false }, autostart: false, onboarded: true,
 }));
 
+const enginePid = () => execFileSync("powershell", ["-NoProfile", "-Command", `(Get-NetTCPConnection -LocalPort ${ASR_PORT} -State Listen).OwningProcess`]).toString().trim();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (what, f, ms) => {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) { const v = await f().catch(() => null); if (v) return v; }
@@ -33,7 +40,7 @@ const until = async (what, f, ms) => {
 let failed = 0;
 const check = (name, ok, detail) => { failed += !ok; console.log(`${ok ? "PASS" : "FAIL"} ${name}: ${detail}`); };
 
-const app = spawn(resolve(exe), ["--minimized"], { env: { ...process.env, LOCALAPPDATA: work, VOXORA_TEST_INJECTED: "1",
+const app = spawn(resolve(exe), ["--minimized"], { env: { ...process.env, LOCALAPPDATA: work,
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}` }, stdio: "ignore" });
 const keys = spawn("powershell", ["-NoProfile", "-Command", `
 Add-Type 'using System; using System.Runtime.InteropServices; public static class K { [DllImport("user32.dll")] public static extern void keybd_event(byte v, byte s, uint f, UIntPtr e); }'
@@ -52,11 +59,11 @@ try {
   const waiting = new Map();
   ws.onmessage = (m) => { const d = JSON.parse(m.data); waiting.get(d.id)?.(d.result); };
   const js = async (expression) => {
-    const r = await new Promise((res) => { waiting.set(++n, res); ws.send(JSON.stringify({ id: n, method: "Runtime.evaluate", params: { expression, returnByValue: true } })); });
+    const r = await new Promise((res) => { waiting.set(++n, res); ws.send(JSON.stringify({ id: n, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } })); });
     if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
     return r.result.value;
   };
-  const recording = () => js(`/ in (listening|warning|notice)/.test(document.querySelector(".pill").className)`);
+  const recording = () => js(`/ in (starting|listening|warning|notice)/.test(document.querySelector(".pill").className)`);
   const press = async () => { await key(F20); await until("recording started", recording, 3000); };
   // Voxora takes Esc only while recording. Otherwise it would reach the window in front.
   const cancel = async () => {
@@ -120,8 +127,7 @@ try {
     await take(); await press(); await sleep(300);
     const playing = play("l05-unpunctuated.wav");
     await sleep(8000);
-    const pid = execFileSync("powershell", ["-NoProfile", "-Command", `(Get-NetTCPConnection -LocalPort ${ASR_PORT} -State Listen).OwningProcess`]).toString().trim();
-    execFileSync("taskkill", ["/F", "/PID", pid]); const killed = await now();
+    execFileSync("taskkill", ["/F", "/PID", enginePid()]); const killed = await now();
     await sleep(22000);
     const log = shown(await take()), after = log.filter((l) => l.ms > killed + 500);
     check("words come back after the speech engine is killed", after.length > 5, after.length ? `next update ${after[0].ms - killed} ms after the kill, then ${after.length - 1} more` : "no updates");
@@ -146,6 +152,21 @@ try {
     check("next dictation starts with an empty card", next.length > 0 && !next.some((l) => /wednesday/i.test(l.stable + l.tent)) && /friday/i.test(next.at(-1).stable), next.at(-1)?.stable);
     await cancel();
     check("card and pill leave after Esc", !(await js(`document.querySelector(".caption").className.includes(" in")`)), "hidden");
+  }
+  if (only === "gpu") {
+    const status = () => js(`window.__TAURI_INTERNALS__.invoke("get_status").then((s) => s.asr)`);
+    check("starts on the GPU", (await status()) === "ready", await status());
+    // The driver is gone and the engine with it, while someone dictates.
+    writeFileSync(join(engine, "gpu-gone"), "");
+    execFileSync("taskkill", ["/F", "/PID", enginePid()]);
+    await press(); await sleep(300); const playing = play("l05-unpunctuated.wav");
+    const words = await until("words from the processor", async () => (await take()).find((l) => /processor/.test(l.stable + l.tent)), 25000);
+    check("the processor takes over during the dictation", !!words && (await status()) === "ready (CPU)", await status());
+    await cancel();
+    spawn("taskkill", ["/F", "/IM", "play_to_device.exe"], { stdio: "ignore" }); await playing;
+    rmSync(join(engine, "gpu-gone")); rmSync(join(engine, "gpu-lost"), { force: true });
+    await until("the GPU to be used again", async () => (await status()) === "ready", 90000);
+    check("the GPU is used again once it works", true, await status());
   }
   ws.close();
 } catch (e) {

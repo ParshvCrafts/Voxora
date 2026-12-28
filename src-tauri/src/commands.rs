@@ -69,7 +69,7 @@ pub fn stats(engine: E<'_>) -> Result<LatencyStats, String> {
 
 #[tauri::command]
 pub fn copy_text(text: String) -> Result<(), String> {
-    inject::set_text(&text, false).map(|_| ())
+    inject::set_text(&text, false)
 }
 
 #[tauri::command]

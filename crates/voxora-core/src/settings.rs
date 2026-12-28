@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::context::{AppRule, default_rules};
 use crate::mode::Mode;
@@ -218,7 +219,8 @@ pub enum LoadOutcome {
     Loaded(Settings),
     /// No file yet: first run.
     Fresh(Settings),
-    /// File was unreadable; it was moved aside to `backup` and defaults are in use.
+    /// The file, or a part of it, was unreadable. It was moved aside to `backup`; what could not be
+    /// read is back at its default.
     Recovered {
         settings: Settings,
         backup: std::path::PathBuf,
@@ -239,12 +241,13 @@ pub fn load(path: &Path) -> LoadOutcome {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return LoadOutcome::Fresh(Settings::default()),
-        Err(e) => return recover(path, e.to_string()),
+        Err(e) => return recover(path, Settings::default(), e.to_string()),
     };
+    let text = text.trim_start_matches('\u{feff}');
     // Editors like older Notepad / PowerShell 5 write a UTF-8 BOM, which serde_json rejects.
-    match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
+    match serde_json::from_str(text) {
         Ok(s) => LoadOutcome::Loaded(free_exact_key(s)),
-        Err(e) => recover(path, e.to_string()),
+        Err(e) => recover(path, readable_part(text), e.to_string()),
     }
 }
 
@@ -260,10 +263,30 @@ fn free_exact_key(mut s: Settings) -> Settings {
     s
 }
 
-fn recover(path: &Path, error: String) -> LoadOutcome {
+/// The defaults with every value from `text` that still fits. One bad value (edited by hand, or from
+/// another version) must not cost the user their dictionary and all other choices.
+fn readable_part(text: &str) -> Settings {
+    fn add(whole: &mut Value, at: &str, from: Value) {
+        if let Value::Object(fields) = from {
+            for (k, v) in fields {
+                add(whole, &format!("{at}/{k}"), v);
+            }
+        } else if let Some(slot) = whole.pointer_mut(at) {
+            let old = std::mem::replace(slot, from);
+            if Settings::deserialize(&*whole).is_err() {
+                *whole.pointer_mut(at).expect("it was there") = old;
+            }
+        }
+    }
+    let mut whole = serde_json::to_value(Settings::default()).expect("settings are plain data");
+    add(&mut whole, "", serde_json::from_str(text).unwrap_or_default());
+    free_exact_key(Settings::deserialize(whole).unwrap_or_default())
+}
+
+fn recover(path: &Path, settings: Settings, error: String) -> LoadOutcome {
     let backup = path.with_extension("invalid.json");
     let _ = std::fs::rename(path, &backup);
-    LoadOutcome::Recovered { settings: Settings::default(), backup, error }
+    LoadOutcome::Recovered { settings, backup, error }
 }
 
 /// Write to a temp file then rename, so a crash mid-save never leaves a truncated file.
@@ -324,6 +347,21 @@ mod tests {
         let p = dir.path().join("settings.json");
         std::fs::write(&p, "\u{feff}{\"mode\":\"math\"}").unwrap();
         assert!(matches!(load(&p), LoadOutcome::Loaded(s) if s.mode == Mode::Math));
+    }
+
+    #[test]
+    fn one_bad_value_costs_only_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        let file = r#"{"mode":"concise","theme":"purple","onboarded":true,"unknown":{"a":1},
+            "llm":{"timeout_ms":"fast","port":9999},"dictionary":{"terms":["Kubernetes"]}}"#;
+        std::fs::write(&p, file).unwrap();
+        let LoadOutcome::Recovered { settings: s, backup, .. } = load(&p) else { panic!("not reported") };
+        let d = Settings::default();
+        assert_eq!((s.mode, s.llm.port, s.onboarded), (Mode::Concise, 9999, true));
+        assert_eq!(s.dictionary.terms, ["Kubernetes"]);
+        assert_eq!((s.theme, s.llm.timeout_ms), (d.theme, d.llm.timeout_ms));
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), file);
     }
 
     #[test]

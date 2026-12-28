@@ -11,7 +11,7 @@
 //! Ordering guarantee: the raw transcript is committed to SQLite before any rewrite or paste.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,7 @@ use voxora_core::asr_filter;
 use voxora_core::context::{AppContext, Profile, resolve};
 use voxora_core::engines::download::{self, Asset, Kind};
 use voxora_core::engines::llm::OpenAiCompat;
-use voxora_core::engines::sidecar::{Sidecar, Spec, usable_port};
+use voxora_core::engines::sidecar::{Sidecar, Spec, usable_port, with_repairs};
 use voxora_core::engines::whisper::{WhisperClient, vocabulary_prompt};
 use voxora_core::gesture::{Action, Gesture, Input, State};
 use voxora_core::hardware::{self, Tier};
@@ -30,7 +30,7 @@ use voxora_core::live::Live;
 use voxora_core::mode::Mode;
 use voxora_core::normalize::DictMatcher;
 use voxora_core::pipeline::{self, Path};
-use voxora_core::settings::{self, Settings};
+use voxora_core::settings::{self, LlmSettings, Settings};
 use voxora_core::store::{Status as RowStatus, Store};
 
 use crate::audio::{self, Audio, Recording};
@@ -46,6 +46,9 @@ const LIVE_WAIT: (Duration, Duration) = (Duration::from_millis(350), Duration::f
 const LIVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Wait after a failed guess: doubles from the first to the second.
 const LIVE_RETRY: (Duration, Duration) = (Duration::from_millis(500), Duration::from_secs(4));
+/// After a GPU that worked was lost (sleep, driver update, a game that took its memory): minutes
+/// until each try to get back to it.
+const GPU_AGAIN: [u64; 4] = [if cfg!(debug_assertions) { 1 } else { 5 }, 15, 45, 120];
 /// The overlay window while the caption card shows (DIP): a fixed two-line card above the pill,
 /// so it never grows over the app being dictated into.
 const CARD_W: f64 = 440.0;
@@ -98,7 +101,7 @@ impl Paths {
 /// What the floating pill shows.
 #[derive(Debug, Clone, Serialize)]
 pub struct Overlay {
-    pub kind: &'static str, // listening | processing | done | notice | warning | error | hidden
+    pub kind: &'static str, // starting | listening | processing | done | notice | warning | error | hidden
     pub message: Option<String>,
     pub hands_free: bool,
     /// The latest dictation. The overlay clears its live words when this changes, and only then.
@@ -177,6 +180,10 @@ pub struct Engine {
     /// Dictations are transcribed and pasted in the order they were spoken (tokio's Mutex is FIFO).
     process_lock: tokio::sync::Mutex<()>,
     restarting_llm: AtomicBool,
+    /// Rewrite requests that failed in a row.
+    llm_errors: AtomicU32,
+    /// The speech engine has answered from the GPU since Voxora started.
+    gpu_worked: AtomicBool,
     /// One start of the speech engine at a time: the live words and the transcription after
     /// release can both find it down.
     asr_start: tokio::sync::Mutex<()>,
@@ -186,6 +193,8 @@ pub struct Engine {
     overlay_hidden: AtomicBool,
     /// The pill says the mic is silent; cleared when sound arrives.
     dead_mic: AtomicBool,
+    /// Sound arrives, so the pill may say "listening".
+    mic_live: AtomicBool,
     /// The live preview has words to show this session, so the caption card is up.
     preview_wide: AtomicBool,
     /// The user closed the card with its X: no more previews this session.
@@ -257,10 +266,13 @@ impl Engine {
             inject_lock: tokio::sync::Mutex::new(()),
             process_lock: tokio::sync::Mutex::new(()),
             restarting_llm: AtomicBool::new(false),
+            llm_errors: AtomicU32::new(0),
+            gpu_worked: AtomicBool::new(false),
             asr_start: tokio::sync::Mutex::new(()),
             overlay_seq: AtomicU64::new(0),
             overlay_hidden: AtomicBool::new(true),
             dead_mic: AtomicBool::new(false),
+            mic_live: AtomicBool::new(false),
             preview_wide: AtomicBool::new(false),
             preview_closed: AtomicBool::new(false),
             focus_target: Mutex::new(None),
@@ -321,7 +333,7 @@ impl Engine {
         self.overlay_hidden.store(kind == "hidden", Ordering::SeqCst);
         let Some(w) = self.app.get_webview_window("overlay") else { return };
         let session = self.session_seq.load(Ordering::SeqCst);
-        let card = self.card_up() && message.is_none() && matches!(kind, "listening" | "processing");
+        let card = self.card_up() && message.is_none() && matches!(kind, "starting" | "listening" | "processing");
         let (width, height) = if card {
             (CARD_W, CARD_H)
         } else if message.is_some() {
@@ -379,7 +391,8 @@ impl Engine {
 
     fn overlay_listening(&self) {
         let hands_free = self.gesture.lock().unwrap().state == State::HandsFree;
-        self.overlay("listening", None, hands_free);
+        let kind = if self.mic_live.load(Ordering::SeqCst) { "listening" } else { "starting" };
+        self.overlay(kind, None, hands_free);
     }
 
     // ───────────────────────── event loop ─────────────────────────
@@ -409,16 +422,17 @@ impl Engine {
                 }
                 return;
             }
+            Msg::Audio(audio::Event::Started) => {
+                let first = !self.mic_live.swap(true, Ordering::SeqCst);
+                if first && self.session.lock().unwrap().is_some() && !self.dead_mic.load(Ordering::SeqCst) {
+                    self.overlay_listening();
+                }
+                return;
+            }
             Msg::Audio(audio::Event::DeadMic) => {
                 tracing::warn!("the mic delivers only silence");
                 self.dead_mic.store(true, Ordering::SeqCst);
-                // macOS delivers silence when the user did not allow the microphone.
-                let hint = if cfg!(target_os = "macos") {
-                    "No sound. Allow the mic in System Settings."
-                } else {
-                    "No sound from the mic. Is it muted?"
-                };
-                self.overlay("warning", Some(hint.into()), false);
+                self.overlay("warning", Some(silent_mic().into()), false);
                 return;
             }
             Msg::Audio(audio::Event::StreamError(e)) => {
@@ -438,7 +452,11 @@ impl Engine {
         match action {
             Action::None => {}
             Action::Start => self.start_recording().await,
-            Action::LockHandsFree => self.overlay("listening", None, true),
+            Action::LockHandsFree => {
+                if !self.dead_mic.load(Ordering::SeqCst) {
+                    self.overlay_listening();
+                }
+            }
             Action::Stop => self.stop_recording(),
             Action::Cancel => self.cancel_recording(),
         }
@@ -455,9 +473,10 @@ impl Engine {
         self.preview_wide.store(false, Ordering::SeqCst);
         self.preview_closed.store(false, Ordering::SeqCst);
         self.dead_mic.store(false, Ordering::SeqCst);
+        self.mic_live.store(false, Ordering::SeqCst);
         hotkey::set_recording(true);
         tracing::info!(%app, mode = ?profile.mode, "recording started");
-        self.overlay("listening", None, false);
+        self.overlay("starting", None, false);
 
         let audio = self.audio.clone();
         let (device, silence) = (s.audio.device.clone(), s.audio.hands_free_silence_ms);
@@ -668,6 +687,10 @@ impl Engine {
         let t0 = released;
         let mode = profile.mode;
         if rec.speech_ms < 200 {
+            if rec.duration_ms > 1500 && rec.samples.iter().all(|x| *x == 0.0) {
+                self.overlay("warning", Some(silent_mic().into()), false);
+                return self.overlay_hide_after(3500);
+            }
             self.overlay("notice", Some("No speech detected".into()), false);
             return self.overlay_hide_after(900);
         }
@@ -683,25 +706,14 @@ impl Engine {
             }
         }
         let prompt = vocabulary_prompt(&s.dictionary.terms);
-        let whisper = self.whisper.read().unwrap().clone();
         let t_asr = Instant::now();
-        let text = match whisper.transcribe(&rec.samples, &s.asr.language, &prompt).await {
-            Ok(t) => t.text,
+        let text = match self.transcribe(&rec.samples, &s.asr.language, &prompt).await {
+            Ok(t) => t,
             Err(e) => {
-                tracing::warn!("transcription failed ({e}); restarting speech engine once");
-                let retry = async {
-                    asr.restart(Duration::from_secs(90)).await?;
-                    whisper.transcribe(&rec.samples, &s.asr.language, &prompt).await
-                };
-                match retry.await {
-                    Ok(t) => t.text,
-                    Err(e) => {
-                        tracing::error!("transcription failed after restart: {e}");
-                        *self.failed_audio.lock().unwrap() = Some((rec, target, profile));
-                        self.overlay("error", Some("Couldn't transcribe. Retry from the tray.".into()), false);
-                        return self.overlay_hide_after(3500);
-                    }
-                }
+                tracing::error!("transcription failed for good: {e}");
+                *self.failed_audio.lock().unwrap() = Some((rec, target, profile));
+                self.overlay("error", Some("Couldn't transcribe. Retry from the tray.".into()), false);
+                return self.overlay_hide_after(3500);
             }
         };
         let asr_ms = t_asr.elapsed().as_millis() as i64;
@@ -746,9 +758,15 @@ impl Engine {
                 String::new()
             };
             tracing::warn!("rewrite fallback{part}: {kind}");
+            if why.starts_with("llm error") {
+                self.llm_errors.fetch_add(1, Ordering::SeqCst);
+            }
             if why.starts_with("llm error") || why.starts_with("timeout") {
                 self.heal_llm();
             }
+        }
+        if outcome.path.used_llm() {
+            self.llm_errors.store(0, Ordering::SeqCst);
         }
         let note = match &outcome.path {
             Path::Fallback(w) => Some(w.clone()),
@@ -806,6 +824,41 @@ impl Engine {
                 self.overlay_hide_after(3000);
             }
         }
+    }
+
+    /// Transcribe, and get the engine going again if it fails: restart it, then do without the GPU.
+    async fn transcribe(self: &Arc<Self>, samples: &[f32], language: &str, prompt: &str) -> Result<String, String> {
+        enum Repair {
+            Restart,
+            UseCpu,
+        }
+        let mut repairs = vec![Repair::Restart];
+        if !on_cpu(&self.asr.read().unwrap()) {
+            repairs.push(Repair::UseCpu);
+        }
+        with_repairs(
+            || {
+                let whisper = self.whisper.read().unwrap().clone();
+                Box::pin(async move {
+                    let answer = whisper.transcribe(samples, language, prompt).await;
+                    answer.map(|t| t.text).inspect_err(|e| tracing::warn!("transcription failed: {e}"))
+                })
+            },
+            repairs,
+            |r| {
+                Box::pin(async move {
+                    match r {
+                        Repair::Restart => {
+                            tracing::warn!("restarting the speech engine");
+                            let asr = self.asr.read().unwrap().clone();
+                            asr.restart(Duration::from_secs(90)).await
+                        }
+                        Repair::UseCpu => self.asr_to_cpu().await,
+                    }
+                })
+            },
+        )
+        .await
     }
 
     /// Paste into the focused window, or leave the text on the clipboard when Windows would
@@ -1068,7 +1121,12 @@ impl Engine {
     }
 
     async fn detect_hardware(self: &Arc<Self>) -> Tier {
-        let mut hw = tauri::async_runtime::spawn_blocking(hardware_info).await.unwrap_or_default();
+        // nvidia-smi can hang when the driver does; the processor still works then.
+        let asked = tauri::async_runtime::spawn_blocking(hardware_info);
+        let mut hw = tokio::time::timeout(Duration::from_secs(20), asked)
+            .await
+            .inspect_err(|_| tracing::warn!("the graphics driver does not answer"))
+            .map_or_else(|_| Hardware::default(), Result::unwrap_or_default);
         // The GPU became usable after setup (new driver, new card), but the CPU builds are installed.
         let whisper = self.paths.runtime.join("whisper");
         if cfg!(windows)
@@ -1094,29 +1152,81 @@ impl Engine {
         self.set_status(|st| st.asr = "starting".into());
         let side = self.asr.read().unwrap().clone();
         let mut res = side.ensure_running(Duration::from_secs(90)).await;
-        if res.is_err() && self.settings().asr.use_gpu {
-            // Tier 3 fallback: GPU busy / out of memory → CPU.
-            tracing::warn!("GPU speech engine failed, retrying on CPU: {:?}", res);
-            let cpu = Arc::new(asr_sidecar(&self.paths, &self.settings(), false));
-            side.stop();
-            *self.asr.write().unwrap() = cpu.clone();
-            res = cpu.ensure_running(Duration::from_secs(90)).await.map(|_| ());
+        if res.is_ok() {
+            // First CUDA inference compiles kernels; do it now, not on the user's first words.
+            // It also shows whether this GPU can do the work at all.
+            let w = self.whisper.read().unwrap().clone();
+            res = w.transcribe(&vec![0.0; audio::RATE as usize], "en", "").await.map(|_| ());
+        }
+        if let Err(e) = &res
+            && !on_cpu(&side)
+        {
+            // GPU busy, out of memory or too old.
+            tracing::warn!("speech engine failed on the GPU: {e}");
+            res = self.asr_to_cpu().await;
             if res.is_ok() {
-                self.set_status(|st| st.asr = "ready (CPU)".into());
                 return Ok(());
             }
         }
         match &res {
             Ok(()) => {
-                // First CUDA inference compiles kernels; do it now, not on the user's first words.
-                let w = self.whisper.read().unwrap().clone();
-                let _ = w.transcribe(&vec![0.0; audio::RATE as usize], "en", "").await;
-                let on_gpu = self.on_gpu();
+                let on_gpu = self.on_gpu() && !on_cpu(&side);
+                self.gpu_worked.fetch_or(on_gpu, Ordering::SeqCst);
                 self.set_status(|st| st.asr = if on_gpu { "ready" } else { "ready (CPU)" }.into());
             }
             Err(e) => self.set_status(|st| st.asr = format!("error: {}", first_line(e))),
         }
         res
+    }
+
+    /// Run the speech engine without the GPU from now on. Slower, but the words come out.
+    async fn asr_to_cpu(self: &Arc<Self>) -> Result<(), String> {
+        tracing::warn!("speech engine: continuing on the processor");
+        let cpu = Arc::new(asr_sidecar(&self.paths, &self.settings(), false));
+        let old = std::mem::replace(&mut *self.asr.write().unwrap(), cpu.clone());
+        old.stop();
+        cpu.ensure_running(Duration::from_secs(90)).await?;
+        self.set_status(|st| st.asr = "ready (CPU)".into());
+        if self.gpu_worked.load(Ordering::SeqCst) {
+            self.gpu_comes_back(cpu);
+        }
+        Ok(())
+    }
+
+    /// A GPU that worked before usually works again later. Start a second engine beside the one on
+    /// the processor, and change over only once it has answered.
+    fn gpu_comes_back(self: &Arc<Self>, cpu: Arc<Sidecar>) {
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            for minutes in GPU_AGAIN {
+                tokio::time::sleep(Duration::from_secs(minutes * 60)).await;
+                // Someone restarted the engines or changed the settings: not our business any more.
+                let replaced = || !Arc::ptr_eq(&me.asr.read().unwrap(), &cpu);
+                if replaced() {
+                    return;
+                }
+                let mut s = me.settings();
+                s.asr.port = usable_port(s.asr.port);
+                let gpu = Arc::new(asr_sidecar(&me.paths, &s, true));
+                let client = WhisperClient::new(s.asr.port);
+                let works = gpu.ensure_running(Duration::from_secs(90)).await.is_ok()
+                    && client.transcribe(&vec![0.0; audio::RATE as usize], "en", "").await.is_ok();
+                let _between_dictations = me.process_lock.lock().await;
+                if replaced() || !works {
+                    tracing::info!(works, "speech engine: still on the processor");
+                    gpu.stop();
+                    continue;
+                }
+                me.settings.write().unwrap().asr.port = s.asr.port;
+                *me.whisper.write().unwrap() = client;
+                *me.asr.write().unwrap() = gpu;
+                cpu.stop();
+                tracing::info!("speech engine: back on the GPU");
+                me.set_status(|st| st.asr = "ready".into());
+                let _ = me.app.emit("settings", ());
+                return;
+            }
+        });
     }
 
     async fn start_llm(self: &Arc<Self>) -> Result<(), String> {
@@ -1162,7 +1272,8 @@ impl Engine {
     }
 
     /// The LLM failed mid-dictation: restart it in the background (the user already got the
-    /// deterministic text).
+    /// deterministic text). A server that lost its GPU still says it is healthy, so two failed
+    /// requests in a row count as well.
     fn heal_llm(self: &Arc<Self>) {
         if self.restarting_llm.swap(true, Ordering::SeqCst) {
             return;
@@ -1171,8 +1282,9 @@ impl Engine {
         tauri::async_runtime::spawn(async move {
             let side = me.llm_server.read().unwrap().clone();
             if let Some(side) = side
-                && !side.healthy().await
+                && (me.llm_errors.load(Ordering::SeqCst) >= 2 || !side.healthy().await)
             {
+                me.llm_errors.store(0, Ordering::SeqCst);
                 tracing::warn!("rewrite engine unhealthy; restarting");
                 let on_cpu = me.status.lock().unwrap().llm.contains("CPU");
                 me.set_status(|st| st.llm = "restarting".into());
@@ -1287,23 +1399,23 @@ impl Engine {
         }
         for a in todo {
             let id = a.id;
-            let dest = match a.kind {
-                Kind::Model => self.paths.models.join(a.file),
-                Kind::Runtime => self.paths.cache.join(a.file),
-            };
-            let app = self.app.clone();
-            let last_emit = Mutex::new(Instant::now());
-            download::download(a.url, &dest, a.sha256, move |done, total| {
-                let mut last = last_emit.lock().unwrap();
-                if last.elapsed() > Duration::from_millis(150) || done == total {
-                    *last = Instant::now();
-                    let _ = app.emit(
-                        "setup-progress",
-                        serde_json::json!({ "id": id, "label": a.label, "done": done, "total": total.max(a.bytes) }),
-                    );
+            let dest = match self.fetch(a).await {
+                Ok(dest) => dest,
+                // Hugging Face is out of reach, and this file is too big for the second source.
+                Err(e) if a.file == LlmSettings::default().model => {
+                    tracing::warn!("{}: {e}; taking the smaller rewrite model", a.label);
+                    let small = download::CATALOG.iter().find(|a| a.file == hardware::REWRITE_SMALL);
+                    self.fetch(small.expect("in the catalog")).await?;
+                    let mut s = self.settings();
+                    s.llm.model = hardware::REWRITE_SMALL.into();
+                    settings::save(&self.paths.settings, &s).map_err(|e| format!("could not save settings: {e}"))?;
+                    *self.llm.write().unwrap() = OpenAiCompat::new(&llm_endpoint(&s), &s.llm.model);
+                    *self.settings.write().unwrap() = s;
+                    let _ = self.app.emit("settings", ());
+                    continue;
                 }
-            })
-            .await?;
+                Err(e) => return Err(e),
+            };
             if a.kind == Kind::Runtime {
                 let _ = self
                     .app
@@ -1321,6 +1433,41 @@ impl Engine {
         self.start_engines();
         Ok(())
     }
+
+    async fn fetch(&self, a: &'static Asset) -> Result<PathBuf, String> {
+        let dest = match a.kind {
+            Kind::Model => self.paths.models.join(a.file),
+            Kind::Runtime => self.paths.cache.join(a.file),
+        };
+        let app = self.app.clone();
+        let last_emit = Mutex::new(Instant::now());
+        download::download(&a.urls(), &dest, a.sha256, move |done, total| {
+            let mut last = last_emit.lock().unwrap();
+            if last.elapsed() > Duration::from_millis(150) || done == total {
+                *last = Instant::now();
+                let _ = app.emit(
+                    "setup-progress",
+                    serde_json::json!({ "id": a.id, "label": a.label, "done": done, "total": total.max(a.bytes) }),
+                );
+            }
+        })
+        .await
+    }
+}
+
+/// What to tell a user whose microphone delivers no sound.
+fn silent_mic() -> &'static str {
+    // macOS delivers silence when the user did not allow the microphone.
+    winutil::mic_blocked().unwrap_or(if cfg!(target_os = "macos") {
+        "No sound. Allow the mic in System Settings."
+    } else {
+        "No sound from the mic. Is it muted?"
+    })
+}
+
+/// Whether this speech engine was told not to use the GPU.
+fn on_cpu(asr: &Sidecar) -> bool {
+    asr.spec.args.iter().any(|a| a == "-ng")
 }
 
 fn first_line(s: &str) -> String {

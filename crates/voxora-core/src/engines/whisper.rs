@@ -78,7 +78,8 @@ impl WhisperClient {
         if let Some(err) = v["error"].as_str() {
             return Err(format!("whisper-server: {err}"));
         }
-        Ok(Transcript { text: v["text"].as_str().unwrap_or("").trim().to_string() })
+        let text = v["text"].as_str().unwrap_or("").trim();
+        Ok(Transcript { text: crate::asr_filter::drop_prompt_echo(text, prompt).to_string() })
     }
 }
 

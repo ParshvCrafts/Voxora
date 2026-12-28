@@ -27,6 +27,23 @@ pub struct Asset {
     pub bytes: u64,
 }
 
+/// Copies of the model files, for networks that block Hugging Face. The checksum is the same, so it
+/// does not matter which source answered.
+const MIRROR: &str = "https://github.com/ParshvCrafts/Voxora/releases/download/models-1/";
+/// GitHub takes no larger files.
+const MIRROR_MAX: u64 = 2 << 30;
+
+impl Asset {
+    /// Where to get it, in order.
+    pub fn urls(&self) -> Vec<String> {
+        let mut urls = vec![self.url.to_string()];
+        if self.url.starts_with("https://huggingface.co/") && self.bytes < MIRROR_MAX {
+            urls.push(format!("{MIRROR}{}", self.file));
+        }
+        urls
+    }
+}
+
 /// Pinned, verified 2026-11-23.
 pub const CATALOG: &[Asset] = &[
     Asset {
@@ -156,9 +173,14 @@ fn hex(b: &[u8]) -> String {
 /// Doubles with each failure in a row, starting at twice this.
 const RETRY_WAIT: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 1000 });
 
-/// Download `url` to `dest`, resuming a `.part` file if present, verifying SHA-256 before the
+/// Download to `dest` from the first of `urls` that delivers, resuming a `.part` file if present, verifying SHA-256 before the
 /// final rename. `progress(done, total)` is called as bytes arrive.
-pub async fn download(url: &str, dest: &Path, sha256: &str, progress: impl Fn(u64, u64)) -> Result<PathBuf, String> {
+pub async fn download(
+    urls: &[String],
+    dest: &Path,
+    sha256: &str,
+    progress: impl Fn(u64, u64),
+) -> Result<PathBuf, String> {
     if dest.exists() && sha256_file(dest).map_err(|e| e.to_string())? == sha256 {
         return Ok(dest.to_path_buf());
     }
@@ -173,33 +195,60 @@ pub async fn download(url: &str, dest: &Path, sha256: &str, progress: impl Fn(u6
         .build()
         .map_err(|e| e.to_string())?;
 
+    let mut problems = Vec::new();
+    for url in urls {
+        match fetch(&http, url, &part, sha256, &progress).await {
+            Ok(()) => {
+                std::fs::rename(&part, dest).map_err(|e| e.to_string())?;
+                return Ok(dest.to_path_buf());
+            }
+            Err(e) => problems.push(e),
+        }
+    }
+    Err(format!("The download failed. Check your internet connection. ({})", problems.join("; ")))
+}
+
+/// All attempts at one source. Leaves the complete, verified file in `part`.
+async fn fetch(
+    http: &reqwest::Client,
+    url: &str,
+    part: &Path,
+    sha256: &str,
+    progress: &impl Fn(u64, u64),
+) -> Result<(), String> {
     let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
     let mut last_err = String::new();
     let mut attempt = 0;
+    let mut damaged = false;
     // Four failures in a row end it. On a shaky connection each try that brought new data starts
     // the count again: gigabytes over bad Wi-Fi can break off many times and still get there.
     while attempt < 4 {
         if attempt > 0 {
             tokio::time::sleep(RETRY_WAIT * 2u32.pow(attempt)).await;
         }
-        let before = size(&part);
-        match fetch_into(&http, url, &part, &progress).await {
+        let before = size(part);
+        match fetch_into(http, url, part, progress).await {
             Ok(()) => {
-                let got = sha256_file(&part).map_err(|e| e.to_string())?;
-                if got != sha256 {
-                    let _ = std::fs::remove_file(&part);
-                    return Err(format!("checksum mismatch for {url}: expected {sha256}, got {got}"));
+                let got = sha256_file(part).map_err(|e| e.to_string())?;
+                if got == sha256 {
+                    return Ok(());
                 }
-                std::fs::rename(&part, dest).map_err(|e| e.to_string())?;
-                return Ok(dest.to_path_buf());
+                let _ = std::fs::remove_file(part);
+                last_err = format!("checksum mismatch for {url}: expected {sha256}, got {got}");
+                // Damaged on the way, or by an earlier interrupted try: once more from the start.
+                // Twice in a row, the source has another file (or a login page).
+                if std::mem::replace(&mut damaged, true) {
+                    break;
+                }
+                attempt = 1;
             }
             Err(e) => {
-                attempt = if size(&part) > before { 1 } else { attempt + 1 };
+                attempt = if size(part) > before { 1 } else { attempt + 1 };
                 last_err = e;
             }
         }
     }
-    Err(format!("The download failed. Check your internet connection. ({last_err})"))
+    Err(last_err)
 }
 
 async fn fetch_into(
@@ -433,8 +482,80 @@ mod tests {
         });
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("f.bin");
-        download(&url, &dest, &hex(&Sha256::digest(BODY)), |_, _| {}).await.unwrap();
+        download(&[url], &dest, &hex(&Sha256::digest(BODY)), |_, _| {}).await.unwrap();
         assert_eq!(std::fs::read(dest).unwrap(), BODY);
+    }
+
+    /// A server that gives each request the next of these answers, then the last one for ever.
+    fn serves(answers: &'static [(&'static str, &'static [u8])]) -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/f.bin", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (i, c) in l.incoming().enumerate() {
+                let mut c = c.unwrap();
+                let _ = c.read(&mut [0u8; 2048]).unwrap();
+                let (status, body) = answers[i.min(answers.len() - 1)];
+                let _ = write!(c, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = c.write_all(body);
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn a_damaged_download_is_fetched_again() {
+        let url = serves(&[("200 OK", b"dama"), ("200 OK", b"good")]);
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("f.bin");
+        download(&[url], &dest, &hex(&Sha256::digest(b"good")), |_, _| {}).await.unwrap();
+        assert_eq!(std::fs::read(dest).unwrap(), b"good");
+    }
+
+    #[tokio::test]
+    async fn a_blocked_source_is_replaced_by_the_second_one() {
+        let sha = hex(&Sha256::digest(b"good"));
+        let dir = tempfile::tempdir().unwrap();
+        let good = || serves(&[("200 OK", b"good")]);
+        // Refused, or a "this site is blocked" page with status 200.
+        for blocked in [serves(&[("403 Forbidden", b"no")]), serves(&[("200 OK", b"<html>blocked</html>")])] {
+            let dest = dir.path().join("f.bin");
+            download(&[blocked, good()], &dest, &sha, |_, _| {}).await.unwrap();
+            assert_eq!(std::fs::read(&dest).unwrap(), b"good");
+            std::fs::remove_file(dest).unwrap();
+        }
+    }
+
+    #[test]
+    fn every_model_that_fits_has_a_second_source() {
+        for a in CATALOG.iter().filter(|a| a.kind == Kind::Model) {
+            let want = if a.id == "qwen3.5-4b" { 1 } else { 2 };
+            assert_eq!(a.urls().len(), want, "{}", a.id);
+            assert!(a.urls().iter().all(|u| u.ends_with(a.file)));
+        }
+    }
+
+    /// Setup must use the proxy from the Windows settings. Run by CI only: it changes them.
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "changes the proxy settings of this computer"]
+    async fn real_proxy_setting_is_used() {
+        let proxy = serves(&[("200 OK", b"via the proxy")]);
+        let address = proxy.trim_start_matches("http://").trim_end_matches("/f.bin");
+        let set = |name: &str, kind: &str, value: &str| {
+            let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+            let ok = std::process::Command::new("reg")
+                .args(["add", key, "/v", name, "/t", kind, "/d", value, "/f"])
+                .status();
+            assert!(ok.unwrap().success());
+        };
+        set("ProxyServer", "REG_SZ", address);
+        set("ProxyEnable", "REG_DWORD", "1");
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("f.bin");
+        let sha = hex(&Sha256::digest(b"via the proxy"));
+        let got = download(&["http://not-reachable.invalid/f.bin".into()], &dest, &sha, |_, _| {}).await;
+        set("ProxyEnable", "REG_DWORD", "0");
+        got.unwrap();
     }
 
     #[test]

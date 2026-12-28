@@ -45,6 +45,30 @@ pub fn clean_live(text: &str, speech_ms: u32) -> Option<String> {
     clean_loops(text, speech_ms, 9)
 }
 
+/// Whisper gets the user's word list as a prompt. On silence or a long pause it sometimes writes that
+/// list down as if it had been said. Text that is nothing but three or more words of the list in its
+/// order was not spoken, and neither is anything after "Glossary:" that continues with the list.
+pub fn drop_prompt_echo<'a>(text: &'a str, prompt: &str) -> &'a str {
+    let norm = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    let list: Vec<String> = prompt.split_whitespace().map(norm).collect();
+    let in_list = |words: &[String]| !words.is_empty() && list.windows(words.len()).any(|w| w == words);
+    let words: Vec<String> = text.split_whitespace().map(norm).filter(|w| !w.is_empty()).collect();
+    if words.len() >= 3 && in_list(&words) {
+        return "";
+    }
+    let label = list.first().map_or("", String::as_str);
+    let mut from = 0;
+    while let Some(at) = text[from..].find(char::is_alphanumeric).map(|i| from + i) {
+        let end = text[at..].find(char::is_whitespace).map_or(text.len(), |i| at + i);
+        let next: Vec<String> = text[at..].split_whitespace().take(3).map(norm).collect();
+        if next.len() == 3 && next[0] == label && in_list(&next) {
+            return text[..at].trim_end();
+        }
+        from = end;
+    }
+    text
+}
+
 fn clean_loops(text: &str, speech_ms: u32, min_words: usize) -> Option<String> {
     let t = ANNOTATION.replace_all(text, " ");
     let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -111,6 +135,28 @@ mod tests {
         assert_eq!(clean("Thank you for watching.", 120), None);
         assert_eq!(clean(" you", 0), None);
         assert_eq!(clean("Thank you.", 1500).as_deref(), Some("Thank you."));
+    }
+
+    #[test]
+    fn the_word_list_is_not_a_transcript() {
+        let prompt = "Glossary: PyTorch, FAISS, Claude Code, BM25, JSON.";
+        for echo in
+            ["Glossary: PyTorch, FAISS, Claude Code, BM25, JSON.", "FAISS, Claude Code, BM25", "faiss claude code"]
+        {
+            assert_eq!(drop_prompt_echo(echo, prompt), "", "{echo}");
+        }
+        assert_eq!(drop_prompt_echo("Send it today. Glossary: PyTorch, FAISS, Claude", prompt), "Send it today.");
+        for said in [
+            "PyTorch and FAISS",
+            "Claude Code",
+            "Use FAISS, Claude Code, BM25 and JSON",
+            "JSON, BM25, FAISS",
+            "Open the glossary and add PyTorch",
+            "",
+        ] {
+            assert_eq!(drop_prompt_echo(said, prompt), said);
+        }
+        assert_eq!(drop_prompt_echo("any words at all", ""), "any words at all");
     }
 
     #[test]

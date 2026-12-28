@@ -71,7 +71,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: pnpm install --frozen-lockfile && pnpm build
-      - run: cargo build -p voxora --example play_to_device
+      - run: cargo build -p voxora --example play_to_device --example lost_gpu_server
         env: { RUSTFLAGS: "-C target-feature=+crt-static" }
       - run: powershell -File scripts/gen-bench-audio.ps1
       - uses: actions/upload-artifact@v4
@@ -79,6 +79,7 @@ jobs:
           name: tools
           path: |
             target/debug/examples/play_to_device.exe
+            target/debug/examples/lost_gpu_server.exe
             bench/audio/corr-01.wav
             bench/audio/jarg-01.wav
             bench/audio/fast-02.wav
@@ -118,7 +119,7 @@ jobs:
           $exe = "$env:LOCALAPPDATA\Voxora\voxora.exe"
           if (-not (Test-Path $exe)) { throw "not installed" }
           $jose = "C:\Users\Jos$([char]0xE9) $([char]0x674E)"; New-Item -ItemType Directory -Force $jose | Out-Null
-          $env:VOXORA_TEST_INJECTED = '1'; $env:LOCALAPPDATA = $jose
+          $env:LOCALAPPDATA = $jose
           $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=19444'
           $env:PATH = 'C:\Windows\System32;C:\Windows;C:\Windows\System32\WindowsPowerShell\v1.0'   # a user's PATH, not a developer's
           # An elevated process (every CI process is) ignores that variable; the policy works.
@@ -145,7 +146,7 @@ jobs:
             if (-not (Test-Path $p)) { throw "missing $p" }
             New-NetFirewallRule -DisplayName "block $(Split-Path $p -Leaf)" -Direction Outbound -Action Block -Program $p | Out-Null
           }
-          $env:VOXORA_TEST_INJECTED = '1'; $env:LOCALAPPDATA = $jose
+          $env:LOCALAPPDATA = $jose
           $env:PATH = 'C:\Windows\System32;C:\Windows;C:\Windows\System32\WindowsPowerShell\v1.0'
           Start-Process $app; $t = Get-Date
           foreach ($port in 18181, 18080) {
@@ -162,6 +163,23 @@ jobs:
           .\target\debug\examples\play_to_device.exe --list
           Get-Process | ? { $_.MainWindowTitle } | select Name, MainWindowTitle | Format-Table
           & .\scripts\e2e.ps1 -Only short -Wait 30000 -Out "Speakers (VB-Audio"; exit $LASTEXITCODE
+      - name: The graphics card stops working between two dictations
+        if: github.job == 'windows-new'
+        shell: powershell
+        run: |
+          Stop-Process -Name voxora -Force; Start-Sleep 3
+          $d = "C:\lostgpu\Voxora"; $stub = ".\target\debug\examples\lost_gpu_server.exe"
+          foreach ($f in 'runtime\whisper', 'models') { New-Item -ItemType Directory -Force "$d\$f" | Out-Null }
+          Copy-Item $stub "$d\runtime\whisper\whisper-server.exe"; Copy-Item $stub C:\lostgpu\nvidia-smi.exe
+          foreach ($f in 'runtime\whisper\ggml-cuda.dll', 'models\ggml-large-v3-turbo-q8_0.bin', 'models\ggml-silero-v6.2.0.bin') { New-Item "$d\$f" | Out-Null }
+          '{"onboarded":true,"tuned":true,"asr":{"live_preview":false},"llm":{"enabled":false},"audio":{"device":"CABLE Output (VB-Audio Virtual Cable)"}}' |
+            Out-File -Encoding ascii "$d\settings.json"
+          $app = "$env:LOCALAPPDATA\Voxora\voxora.exe"
+          $env:LOCALAPPDATA = 'C:\lostgpu'; $env:PATH = "C:\lostgpu;$env:PATH"
+          Start-Process $app '--minimized'; Start-Sleep 12
+          & .\scripts\e2e.ps1 -Only lostgpu -Wait 20000 -Out "Speakers (VB-Audio"; $failed = $LASTEXITCODE
+          Get-Content "$d\logs\voxora*.log"
+          exit $failed
       - name: Logs
         if: always()
         shell: pwsh

@@ -7,9 +7,10 @@ import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, Check, Info, Lock, X, XCircle } from "lucide-react";
 import { on } from "./lib/api";
+import "./lib/desktop";
 import "./styles/overlay.css";
 
-type Kind = "listening" | "processing" | "done" | "notice" | "warning" | "error" | "hidden";
+type Kind = "starting" | "listening" | "processing" | "done" | "notice" | "warning" | "error" | "hidden";
 interface OverlayState {
   kind: Kind;
   message: string | null;
@@ -76,7 +77,7 @@ function Pill() {
   const visible = state.kind !== "hidden";
   // The card stays (dimmed) while the text is cleaned up, then leaves with the pill's checkmark.
   const mine = words.session === state.session && (words.stable !== "" || words.tentative !== "");
-  const card = mine && closed !== state.session && !state.message && (state.kind === "listening" || state.kind === "processing");
+  const card = mine && closed !== state.session && !state.message && ["starting", "listening", "processing"].includes(state.kind);
   const close = () => {
     setClosed(state.session);
     void invoke("close_preview");
@@ -92,7 +93,8 @@ function Pill() {
         )}
       </div>
     <div className={`pill ${visible ? "in" : "out"} ${state.kind}`} role="status" aria-live="polite">
-      {state.kind === "listening" && (
+      {/* Same shape before the first sound is in, but grey: a Bluetooth headset can take a second. */}
+      {(state.kind === "listening" || state.kind === "starting") && (
         <>
           <span className="rec" />
           {state.hands_free && <Lock size={13} className="lock" aria-label="hands-free" />}

@@ -135,6 +135,7 @@ pub fn run() {
         .expect("error while building Voxora")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                inject::finish();
                 app.state::<Arc<Engine>>().stop_engines();
             }
         });
