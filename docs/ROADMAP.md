@@ -14,7 +14,8 @@ What comes next, roughly in order. Want to help with one? Comment on its issue, 
 
 - **Linux** (X11 first, then Wayland). The engine is portable; the four OS modules (`hotkey`,
   `inject`, `target`, `winutil`) need Linux versions.
-- **AMD and Intel GPUs** through Vulkan builds of llama.cpp and whisper.cpp.
+- **Faster without an NVIDIA GPU:** the Parakeet speech model, made for processors.
+- **AMD graphics cards** through Vulkan, first as an opt-in.
 - **More languages.** Whisper large-v3-turbo is multilingual; the rules and rewrite prompts are
   English today.
 - **Opt-in update check**, off by default, so Voxora stays offline unless asked.
@@ -26,12 +27,9 @@ What comes next, roughly in order. Want to help with one? Comment on its issue, 
 
 Small, well-scoped, mostly in `crates/voxora-core` (pure Rust, testable without a GPU):
 
-- **Per-field fallback for `settings.json`:** an out-of-range value should reset that field only
-  (`settings.rs`).
 - **More spoken symbols and units** in `normalize.rs`, each with a test.
 - **More spoken casing commands** ("camel case get user by id") in `identifier_commands`
   (`normalize.rs`).
-- **Clear the "No sound from the mic" hint** as soon as sound arrives (`engine.rs`, `DeadMic`).
 
 ## Not planned
 

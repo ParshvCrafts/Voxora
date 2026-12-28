@@ -233,7 +233,7 @@ export default function SettingsPage() {
         <Item name="Put my clipboard back" help="Whatever you had copied returns right after the paste.">
           <Toggle label="Put my clipboard back" checked={s.paste.restore_clipboard} onChange={(v) => update((x) => (x.paste.restore_clipboard = v))} />
         </Item>
-        <Item name="Wait before restoring" help="Raise this if a slow web app pastes your old clipboard.">
+        <Item name="Wait before restoring" help="Counted from the moment the app has read your text. Raise it if an app pastes your old clipboard.">
           <Range
             label="Restore delay"
             value={s.paste.restore_delay_ms}

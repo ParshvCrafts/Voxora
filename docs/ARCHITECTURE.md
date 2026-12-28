@@ -34,7 +34,7 @@ flowchart LR
 
 | Concern | Windows | macOS |
 |---|---|---|
-| Dictation key | `WH_KEYBOARD_LL` hook; swallows the key | Listen-only `CGEventTap` (never blocks keys) |
+| Dictation key | `WH_KEYBOARD_LL` hook, installed again after sleep, lock or overload because Windows can drop it silently; swallows the key | Listen-only `CGEventTap` (never blocks keys) |
 | Paste | Clipboard + `SendInput` Ctrl+V | `NSPasteboard` + `CGEvent` Command+V |
 | Clipboard history opt-out | `ExcludeClipboardContentFromMonitorProcessing` etc. | `org.nspasteboard.TransientType` etc. |
 | "Can't paste here" | Elevated target (UIPI) | Secure Keyboard Entry on |
@@ -65,8 +65,10 @@ flowchart LR
    clause or a "not", or answers instead of rewriting; that piece is retried in halves, then kept
    as spoken.
 7. **Insert**: if the focused window is elevated, leave text on the clipboard (UIPI would drop
-   synthetic input silently). Otherwise snapshot the clipboard, paste, and restore after
-   220 ms unless the clipboard sequence number changed.
+   synthetic input silently). Otherwise snapshot the clipboard, paste, and restore once
+   the app has read the text. Windows tells us when that is: the clipboard holds only a promise
+   (delayed rendering), and a hidden window of ours is asked for the text. If the user copies
+   something meanwhile, theirs stays. macOS restores after 0.7 s.
 
 ## Failure handling
 

@@ -5,8 +5,10 @@
 //! focused app (no menu bar flashes, no stray characters). Only our own keystrokes (the paste) are
 //! ignored: keys from remappers, mouse software and on-screen keyboards count like real ones.
 //!
-//! Windows can drop a hook without telling anyone, for example when a sleeping or busy PC answers
-//! too slowly. So the hook is installed anew every few seconds.
+//! Windows drops a hook without telling anyone when its thread answers too slowly, for example while
+//! the PC goes to sleep or is overloaded. [`Watch`] notices such moments and installs it again. Not
+//! simply every few seconds: the newest hook gets the keys first, and Voxora must not take them from
+//! a virtual machine or remote desktop that has grabbed the keyboard.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -19,7 +21,8 @@ use windows::Win32::System::StationsAndDesktops::{
 };
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyboardLayoutList, HKL, VK_CONTROL, VK_ESCAPE, VK_LMENU, VK_RMENU, VkKeyScanExW,
+    GetAsyncKeyState, GetKeyboardLayoutList, GetLastInputInfo, HKL, LASTINPUTINFO, VK_CONTROL, VK_ESCAPE, VK_LMENU,
+    VK_RMENU, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, SetTimer, SetWindowsHookExW,
@@ -30,8 +33,23 @@ use voxora_core::settings::HotkeySettings;
 
 /// Marks the keystrokes Voxora sends itself (`dwExtraInfo`), so the hook can tell them apart.
 pub const OWN_KEYS: usize = 0x566F_786F;
-/// How often the hook is installed anew.
-const REARM: Duration = Duration::from_secs(2);
+/// How often [`Watch`] looks. Half the time after which Windows gives up on a hook (1 s), so a
+/// thread that was held up for that long always shows.
+const LOOK: Duration = Duration::from_millis(500);
+/// Looks until a hook that saw no key, while the user did something, is suspected dead.
+const SUSPECT_AFTER: u32 = if cfg!(test) { 4 } else { 60 };
+/// Programs that grab the whole keyboard on purpose: seeing no keys is normal there.
+const GRABS_KEYBOARD: &[&str] = &[
+    "mstsc.exe",
+    "msrdc.exe",
+    "vmconnect.exe",
+    "virtualboxvm.exe",
+    "vmware.exe",
+    "vmplayer.exe",
+    "vmware-view.exe",
+    "wfica32.exe",
+    "cdviewer.exe",
+];
 /// A held key repeats at least this often (the slowest setting in Windows is 2 s). A later
 /// key-down is a new press, and the release before it was lost.
 const LONGEST_REPEAT_MS: u32 = 2500;
@@ -65,6 +83,8 @@ struct HookState {
     esc_down: AtomicBool,
     recording: AtomicBool,
     paused: AtomicBool,
+    /// The hook has seen a key since this was last cleared.
+    seen: AtomicBool,
 }
 
 static STATE: OnceLock<HookState> = OnceLock::new();
@@ -125,6 +145,7 @@ pub fn install(sink: impl Fn(HotkeyEvent) + Send + Sync + 'static, keys: &Hotkey
         esc_down: AtomicBool::new(false),
         recording: AtomicBool::new(false),
         paused: AtomicBool::new(false),
+        seen: AtomicBool::new(false),
     };
     if STATE.set(state).is_err() {
         tracing::warn!("hotkey hook already installed");
@@ -141,26 +162,91 @@ fn run() {
     }
     let mut msg = MSG::default();
     unsafe {
-        SetTimer(None, 0, REARM.as_millis() as u32, None);
+        SetTimer(None, 0, LOOK.as_millis() as u32, None);
+        let mut watch = Watch { last: GetTickCount(), reachable: true, input: last_input(), looks: 0 };
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.message == WM_TIMER {
-                // The new hook first, so there is no gap. No key is handled twice: this thread
-                // answers the hook, and it is busy right here.
-                let new = arm();
-                if let (Ok(_), Ok(old)) = (&new, &hook) {
-                    let _ = UnhookWindowsHookEx(*old);
+                let Some(s) = STATE.get() else { continue };
+                let (now, reachable) = (GetTickCount(), desktop_reachable());
+                let why = watch.look(
+                    now,
+                    reachable,
+                    last_input(),
+                    || s.seen.swap(false, Ordering::Relaxed),
+                    || {
+                        let exe = crate::target::foreground().ctx.exe.to_lowercase();
+                        GRABS_KEYBOARD.contains(&exe.as_str())
+                    },
+                );
+                if hook.is_err() || why.is_some() {
+                    tracing::info!("keyboard hook installed again: {}", why.unwrap_or("it failed before"));
+                    // The new hook first, so there is no gap. No key is handled twice: this thread
+                    // answers the hook, and it is busy right here.
+                    let new = arm();
+                    if let (Ok(_), Ok(old)) = (&new, &hook) {
+                        let _ = UnhookWindowsHookEx(*old);
+                    }
+                    if new.is_ok() {
+                        hook = new;
+                    }
                 }
-                if new.is_ok() {
-                    hook = new;
-                }
-                if let Some(s) = STATE.get() {
-                    end_unreachable_press(s, GetTickCount(), keyboard_out_of_reach);
-                }
+                end_unreachable_press(s, now, || !reachable || crate::target::foreground().ctx.elevated);
             }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
+}
+
+/// Finds the moments at which Windows may have dropped the hook.
+struct Watch {
+    /// OS time of the last look.
+    last: u32,
+    /// The user's desktop was in front, not the lock screen or a UAC question.
+    reachable: bool,
+    /// OS time of the last key or mouse input at the last check for a dead hook.
+    input: u32,
+    looks: u32,
+}
+
+impl Watch {
+    /// Returns why the hook should be installed again, if it should.
+    fn look(
+        &mut self,
+        now: u32,
+        reachable: bool,
+        input: u32,
+        seen: impl Fn() -> bool,
+        grabbed: impl Fn() -> bool,
+    ) -> Option<&'static str> {
+        let late = now.wrapping_sub(std::mem::replace(&mut self.last, now)) > LOOK.as_millis() as u32 * 9 / 5;
+        let back = !std::mem::replace(&mut self.reachable, reachable) && reachable;
+        self.looks += 1;
+        let mut suspect = false;
+        if self.looks >= SUSPECT_AFTER {
+            self.looks = 0;
+            let active = std::mem::replace(&mut self.input, input) != input;
+            suspect = !seen() && active && reachable && !grabbed();
+        }
+        if late {
+            Some("the computer slept or was busy")
+        } else if back {
+            Some("the desktop is back")
+        } else {
+            suspect.then_some("no key seen for a while")
+        }
+    }
+}
+
+fn last_input() -> u32 {
+    let mut i = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    let _ = unsafe { GetLastInputInfo(&mut i) };
+    i.dwTime
+}
+
+fn desktop_reachable() -> bool {
+    let desktop = unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) };
+    desktop.map(|d| unsafe { CloseDesktop(d) }).is_ok()
 }
 
 fn arm() -> windows::core::Result<HHOOK> {
@@ -182,16 +268,6 @@ fn end_unreachable_press(s: &HookState, now: u32, out_of_reach: impl Fn() -> boo
         tracing::info!("the dictation key went out of sight; ending the press");
         s.held.store(false, Ordering::Relaxed);
         (s.sink)(HotkeyEvent::Up { at_ms: u64::from(now) });
-    }
-}
-
-fn keyboard_out_of_reach() -> bool {
-    match unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) } {
-        Ok(d) => {
-            let _ = unsafe { CloseDesktop(d) };
-            crate::target::foreground().ctx.elevated
-        }
-        Err(_) => true,
     }
 }
 
@@ -233,6 +309,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         && let Some(state) = STATE.get()
     {
         let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        state.seen.store(true, Ordering::Relaxed);
         if k.dwExtraInfo != OWN_KEYS && handle(state, wparam.0 as u32, k, pressed) {
             return LRESULT(1); // swallow
         }
@@ -358,6 +435,7 @@ mod tests {
             esc_down: AtomicBool::new(false),
             recording: AtomicBool::new(false),
             paused: AtomicBool::new(false),
+            seen: AtomicBool::new(false),
         }
     }
 
@@ -448,6 +526,29 @@ mod tests {
     }
 
     #[test]
+    fn the_hook_is_installed_again_only_for_a_reason() {
+        let mut w = Watch { last: 0, reachable: true, input: 0, looks: 0 };
+        let mut t = 0;
+        // (ms since the last look, desktop in front, the user did something, a key was seen, a VM has the keyboard)
+        let mut look = |ms: u32, reachable, active: bool, seen: bool, grabbed: bool| {
+            t += ms;
+            w.look(t, reachable, if active { t } else { 0 }, || seen, || grabbed).is_some()
+        };
+        assert!(!look(500, true, true, true, false));
+        assert!(look(30_000, true, true, true, false), "after sleep");
+        assert!(look(1000, true, true, true, false), "held up long enough for Windows to drop it");
+        assert!(!look(500, false, true, false, false), "nothing to gain on the lock screen");
+        assert!(look(500, true, true, true, false), "after unlocking");
+        let mut any = |active, seen, grabbed| (0..SUSPECT_AFTER * 2).any(|_| look(500, true, active, seen, grabbed));
+        any(false, true, false);
+        assert!(!any(true, true, false), "keys arrive: alive");
+        assert!(!any(true, false, true), "a virtual machine has the keyboard");
+        assert!(any(true, false, false), "input, but no key for a long time");
+        any(false, false, false);
+        assert!(!any(false, false, false), "nobody is there");
+    }
+
+    #[test]
     fn alt_gr_is_not_ctrl_alt_where_it_types_characters() {
         let alt_gr = |vk: u16| vk == VK_CONTROL.0 || vk == VK_RMENU.0;
         assert!(!ctrl_alt(&alt_gr, || true), "German AltGr+M types µ");
@@ -480,15 +581,10 @@ mod tests {
         };
         assert_eq!(tap(0), 2, "a key from another program counts");
         assert_eq!(tap(OWN_KEYS), 0, "our own paste does not");
-        // Take the hook away right after it was renewed, like Windows does.
-        let before = HOOK.load(Ordering::SeqCst);
-        while HOOK.load(Ordering::SeqCst) == before {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        std::thread::sleep(Duration::from_millis(50));
+        // Take the hook away, like Windows does.
         unsafe { UnhookWindowsHookEx(HHOOK(HOOK.load(Ordering::SeqCst) as *mut _)) }.unwrap();
         assert_eq!(tap(0), 0, "the hook is really gone");
-        std::thread::sleep(REARM);
+        std::thread::sleep(LOOK * SUSPECT_AFTER * 5 / 2);
         assert_eq!(tap(0), 2, "and comes back by itself");
     }
 }

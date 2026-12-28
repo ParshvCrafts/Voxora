@@ -847,6 +847,8 @@ impl Engine {
             repairs,
             |r| {
                 Box::pin(async move {
+                    // The live words may be starting it at this moment.
+                    let _one_at_a_time = self.asr_start.lock().await;
                     match r {
                         Repair::Restart => {
                             tracing::warn!("restarting the speech engine");
@@ -1200,8 +1202,10 @@ impl Engine {
         tauri::async_runtime::spawn(async move {
             for minutes in GPU_AGAIN {
                 tokio::time::sleep(Duration::from_secs(minutes * 60)).await;
-                // Someone restarted the engines or changed the settings: not our business any more.
-                let replaced = || !Arc::ptr_eq(&me.asr.read().unwrap(), &cpu);
+                // Someone restarted or unloaded the engines, or changed the settings: not our business
+                // any more.
+                let replaced =
+                    || me.status.lock().unwrap().asr != "ready (CPU)" || !Arc::ptr_eq(&me.asr.read().unwrap(), &cpu);
                 if replaced() {
                     return;
                 }
@@ -1401,8 +1405,12 @@ impl Engine {
             let id = a.id;
             let dest = match self.fetch(a).await {
                 Ok(dest) => dest,
-                // Hugging Face is out of reach, and this file is too big for the second source.
-                Err(e) if a.file == LlmSettings::default().model => {
+                // Hugging Face is blocked, and this file is too big for the second source. Not if some
+                // of it arrived: then the connection is only shaky, and setup can go on later.
+                Err(e)
+                    if a.file == LlmSettings::default().model
+                        && !download::has_part(&self.paths.models.join(a.file)) =>
+                {
                     tracing::warn!("{}: {e}; taking the smaller rewrite model", a.label);
                     let small = download::CATALOG.iter().find(|a| a.file == hardware::REWRITE_SMALL);
                     self.fetch(small.expect("in the catalog")).await?;

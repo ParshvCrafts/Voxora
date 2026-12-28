@@ -187,7 +187,7 @@ pub async fn download(
     if let Some(dir) = dest.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let part = dest.with_extension(format!("{}.part", dest.extension().and_then(|e| e.to_str()).unwrap_or("")));
+    let part = part_of(dest);
     let http = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(60))
@@ -206,6 +206,15 @@ pub async fn download(
         }
     }
     Err(format!("The download failed. Check your internet connection. ({})", problems.join("; ")))
+}
+
+fn part_of(dest: &Path) -> PathBuf {
+    dest.with_extension(format!("{}.part", dest.extension().and_then(|e| e.to_str()).unwrap_or("")))
+}
+
+/// Whether a failed download got somewhere: then trying again later goes on from there.
+pub fn has_part(dest: &Path) -> bool {
+    std::fs::metadata(part_of(dest)).is_ok_and(|m| m.len() > 0)
 }
 
 /// All attempts at one source. Leaves the complete, verified file in `part`.
@@ -523,6 +532,12 @@ mod tests {
             assert_eq!(std::fs::read(&dest).unwrap(), b"good");
             std::fs::remove_file(dest).unwrap();
         }
+        // A blocked source leaves nothing behind. (A shaky one does, and setup then goes on with it.)
+        let dest = dir.path().join("f.bin");
+        assert!(download(&[serves(&[("200 OK", b"<html>blocked</html>")])], &dest, &sha, |_, _| {}).await.is_err());
+        assert!(!has_part(&dest));
+        std::fs::write(dir.path().join("f.bin.part"), b"go").unwrap();
+        assert!(has_part(&dest));
     }
 
     #[test]

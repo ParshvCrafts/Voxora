@@ -286,6 +286,8 @@ fn readable_part(text: &str) -> Settings {
 fn recover(path: &Path, settings: Settings, error: String) -> LoadOutcome {
     let backup = path.with_extension("invalid.json");
     let _ = std::fs::rename(path, &backup);
+    // The next start must find what was saved of it.
+    let _ = save(path, &settings);
     LoadOutcome::Recovered { settings, backup, error }
 }
 
@@ -362,6 +364,7 @@ mod tests {
         assert_eq!(s.dictionary.terms, ["Kubernetes"]);
         assert_eq!((s.theme, s.llm.timeout_ms), (d.theme, d.llm.timeout_ms));
         assert_eq!(std::fs::read_to_string(backup).unwrap(), file);
+        assert!(matches!(load(&p), LoadOutcome::Loaded(again) if again == s), "the next start");
     }
 
     #[test]
@@ -372,7 +375,6 @@ mod tests {
         match load(&p) {
             LoadOutcome::Recovered { backup, .. } => {
                 assert_eq!(std::fs::read_to_string(backup).unwrap(), "{ not json");
-                assert!(!p.exists());
             }
             other => panic!("expected recovery, got {other:?}"),
         }
