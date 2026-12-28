@@ -134,6 +134,28 @@ jobs:
       - name: First run (setup page, download, engines)
         shell: bash
         run: node scripts/clean-pc.mjs shots "CABLE Output (VB-Audio Virtual Cable)"
+      - name: Cut off the internet and start again
+        shell: pwsh
+        run: |
+          $jose = "C:\Users\Jos$([char]0xE9) $([char]0x674E)"; $app = "$env:LOCALAPPDATA\Voxora\voxora.exe"
+          Stop-Process -Name voxora -Force; Start-Sleep 3
+          "servers left behind: $(@(Get-Process whisper-server, llama-server -ErrorAction SilentlyContinue).Count)"
+          Set-NetFirewallProfile -All -Enabled True   # local traffic is never filtered
+          foreach ($p in $app, "$jose\Voxora\runtime\whisper\whisper-server.exe", "$jose\Voxora\runtime\llama\llama-server.exe") {
+            if (-not (Test-Path $p)) { throw "missing $p" }
+            New-NetFirewallRule -DisplayName "block $(Split-Path $p -Leaf)" -Direction Outbound -Action Block -Program $p | Out-Null
+          }
+          $env:VOXORA_TEST_INJECTED = '1'; $env:LOCALAPPDATA = $jose
+          $env:PATH = 'C:\Windows\System32;C:\Windows;C:\Windows\System32\WindowsPowerShell\v1.0'
+          Start-Process $app; $t = Get-Date
+          foreach ($port in 18181, 18080) {
+            while ($true) {
+              try { if ((Invoke-WebRequest "http://127.0.0.1:$port/health" -TimeoutSec 2).StatusCode -eq 200) { break } } catch {}
+              if (((Get-Date) - $t).TotalSeconds -gt 120) { throw "engine on $port did not start offline" }
+              Start-Sleep 1
+            }
+          }
+          "both engines up offline after $([int]((Get-Date) - $t).TotalSeconds) s"; Start-Sleep 15   # the warm-up
       - name: Dictate into a text box
         shell: powershell
         run: |

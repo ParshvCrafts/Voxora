@@ -143,11 +143,8 @@ fn audio_thread(rx: mpsc::Receiver<Cmd>, on_event: impl Fn(Event) + Send + Sync 
                 active = None;
                 match open_stream(device.as_deref(), silence_ms, on_event.clone()) {
                     Ok((stream, shared)) => {
-                        // Nobody is waiting any more (macOS asked for permission, or a slow device):
-                        // close the microphone again instead of leaving it open.
-                        if reply.send(Ok(())).is_ok() {
-                            active = Some((stream, shared, Instant::now()));
-                        }
+                        active = Some((stream, shared, Instant::now()));
+                        let _ = reply.send(Ok(()));
                     }
                     Err(e) => {
                         let _ = reply.send(Err(e));

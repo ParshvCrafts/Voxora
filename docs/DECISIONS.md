@@ -309,7 +309,10 @@ Until now it had run on one laptop. Installed like a stranger would, v0.3.1 fail
   it could not open the model. Model paths are now relative to the server's folder.
 - **No NVIDIA GPU:** large-v3-turbo on a CPU took 7 to 14 s per dictation, and 7 of 17 rewrites hit
   the 2.5 s limit. First setup now picks Whisper small (English) and an 8 s limit; 4 GB cards get the
-  2B rewrite model. Numbers: BENCHMARKS.md, "Without a GPU".
+  2B rewrite model. The rewrite prompt is sent while the user still speaks, since a CPU needs longer
+  to read it than to answer. Numbers: BENCHMARKS.md, "Without a GPU".
+- **"4.30 p.m.":** Whisper small writes times with a dot. The rewrite wrote 4:30, and the guard threw
+  the whole correction away as an invented number. Stage 1 now writes the colon.
 - **Every Mac:** the app is signed with the hardened runtime but lacked the microphone entitlement,
   so macOS refused the microphone without asking.
 - **AltGr keyboards:** the default key took away @ and the euro sign. New installs use Right Ctrl there.

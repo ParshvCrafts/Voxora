@@ -100,6 +100,36 @@ in Technical mode, D25), and 19/19 key facts. Golden exact matches went from 16 
 cargo run --release --bin bench_eval -- --cases bench/long.json --runs 1 --detail --out mine.md
 ```
 
+### Without a GPU
+
+Same laptop with the GPU left out, both servers limited to 4 CPU threads, synthesized speech,
+2026-12-28, one run per case ([report](../bench/results/no-gpu-v0.3.2.md)). This is what a PC
+without a usable NVIDIA GPU gets: Whisper small (English) and Qwen3.5-2B.
+
+| Cases passed | Mean ASR WER | ASR P50 / P95 | LLM rewrite P50 / P95 | Both P50 / P95 |
+|---|---|---|---|---|
+| **34/36** | 5.1% | 2.1 / 2.4 s | 1.2 / 1.4 s | **2.3 / 3.7 s** |
+
+How the speech model was chosen ([D29](DECISIONS.md)), same 36 cases, speech only:
+
+| Speech model | ASR P50 / P95 | Mean ASR WER |
+|---|---|---|
+| **Whisper small, English, Q8** | 2.5 / 3.2 s | **5.3%** |
+| Whisper small, multilingual, Q8 (used for other languages) | 2.5 / 3.2 s | 9.2% |
+| Whisper base, English, Q8 | 0.9 / 1.1 s | 9.8% |
+
+Whisper large-v3-turbo, the model used with a GPU, needed 10.3 s for one short dictation on 4 CPU
+threads. The small model's low error rate comes from clear synthetic voices reading plain English;
+expect the large one to do better with accents, noise and names.
+
+The rewrite times leave out reading the instructions, because Voxora sends those while you are
+still speaking. With 2 threads that brought the first rewrite in a new app from 5.9 s down to 1.7 to
+2.7 s. A slow or old processor takes longer than these numbers.
+
+```powershell
+cargo run --release --bin bench_eval -- --cpu --audio bench/audio --runs 1 --out mine.md
+```
+
 ## 2. End-to-end in the real app (`scripts/e2e.ps1`)
 
 The release build is driven through its real code path: a scripted Right Alt press goes through

@@ -6,6 +6,8 @@
 //! ```
 //! Without `--audio`, the spoken text is fed straight to the rewrite pipeline (isolates the
 //! text stages). With it, each case's WAV goes through whisper-server first and WER is scored.
+//! `--cpu` does what the app does without a GPU: a longer time limit, and the prompt is prepared
+//! before the transcript arrives (not timed; in the app it happens while you speak).
 //! Servers must already be running (the app starts them; see docs/BENCHMARKS.md).
 
 use std::path::PathBuf;
@@ -176,7 +178,11 @@ async fn main() {
         serde_json::from_str(&std::fs::read_to_string(&cases_path).expect("read cases")).expect("parse cases");
     let runs: usize = arg("--runs").and_then(|r| r.parse().ok()).unwrap_or(3);
     let audio = arg("--audio").map(PathBuf::from);
-    let settings = Settings::default();
+    let mut settings = Settings::default();
+    let cpu = flag("--cpu");
+    if cpu {
+        voxora_core::hardware::tune(&mut settings, voxora_core::hardware::Tier::Cpu);
+    }
     let llm_url = arg("--llm").unwrap_or(settings.llm.endpoint.clone());
     let llm = (!flag("--no-llm")).then(|| OpenAiCompat::new(&llm_url, "voxora"));
     let whisper = WhisperClient::new(arg("--whisper-port").and_then(|p| p.parse().ok()).unwrap_or(settings.asr.port));
@@ -222,6 +228,9 @@ async fn main() {
             } else {
                 spoken_words(&c.spoken).split_whitespace().collect::<Vec<_>>().join(" ")
             };
+            if let Some(l) = llm.as_ref().filter(|_| cpu && c.mode.uses_llm()) {
+                let _ = l.prime(c.mode, "", &terms).await;
+            }
             let t = Instant::now();
             let o = pipeline::process(
                 Request {

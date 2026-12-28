@@ -153,6 +153,9 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// Doubles with each failure in a row, starting at twice this.
+const RETRY_WAIT: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 1000 });
+
 /// Download `url` to `dest`, resuming a `.part` file if present, verifying SHA-256 before the
 /// final rename. `progress(done, total)` is called as bytes arrive.
 pub async fn download(url: &str, dest: &Path, sha256: &str, progress: impl Fn(u64, u64)) -> Result<PathBuf, String> {
@@ -177,7 +180,7 @@ pub async fn download(url: &str, dest: &Path, sha256: &str, progress: impl Fn(u6
     // the count again: gigabytes over bad Wi-Fi can break off many times and still get there.
     while attempt < 4 {
         if attempt > 0 {
-            tokio::time::sleep(Duration::from_secs(2u64.pow(attempt))).await;
+            tokio::time::sleep(RETRY_WAIT * 2u32.pow(attempt)).await;
         }
         let before = size(&part);
         match fetch_into(&http, url, &part, &progress).await {
@@ -409,7 +412,7 @@ mod tests {
 
     /// A server that hands out a few bytes per connection, then hangs up: more breaks than the
     /// four attempts, but each one makes progress.
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_connection_that_keeps_breaking_still_finishes() {
         use std::net::TcpListener;
         const BODY: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";

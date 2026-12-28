@@ -115,6 +115,16 @@ static FILLERS: LazyLock<Regex> = LazyLock::new(|| {
     // Fillers with their trailing comma/space; "er"/"ah" only as whole words.
     Regex::new(r"(?i)\b(?:u+m+|u+h+m*|e+r+m+|e+r|a+h+|h+m+|m+h+m+)\b[,.]?\s*").unwrap()
 });
+/// "4.30 p.m.", as the smaller Whisper models write a time.
+static DOTTED_TIME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)(^|[^\w$€£.])(1[0-2]|[1-9])\.([0-5]\d)(\s?[ap]\.?m\b)").unwrap());
+/// The first half of "4.30 to 5:30 p.m.".
+static DOTTED_RANGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(^|[^\w$€£.])(1[0-2]|[1-9])\.([0-5]\d)((?:\s?[-–]\s?|\s(?:to|and|until|till)\s)\d\d?:\d\d\s?[ap]\.?m\b)",
+    )
+    .unwrap()
+});
 static SPACE_BEFORE_PUNCT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]+([,.;:!?])").unwrap());
 static DOUBLE_COMMA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r",\s*([,.;:!?])").unwrap());
 /// "64, no wait, 128" → "128": a spoken number immediately corrected by another number.
@@ -182,6 +192,8 @@ pub fn normalize(raw: &str, dict: &DictMatcher, opts: NormalizeOptions) -> Strin
         return tidy(&s);
     }
     s = FILLERS.replace_all(&s, "").into_owned();
+    s = DOTTED_TIME.replace_all(&s, "$1$2:$3$4").into_owned();
+    s = DOTTED_RANGE.replace_all(&s, "$1$2:$3$4").into_owned();
     if opts.mode == Mode::Technical {
         // Before stutter collapsing, which would turn "dash dash" into "dash".
         s = FLAG.replace_all(&s, "--$1").into_owned();
@@ -615,6 +627,18 @@ mod tests {
     fn removes_fillers_and_fixes_spacing() {
         assert_eq!(run(Mode::Clean, "um, so we should, uh, ship it today"), "So we should, ship it today.");
         assert_eq!(run(Mode::Clean, "Hmm let me think about it"), "Let me think about it.");
+    }
+
+    #[test]
+    fn times_written_with_a_dot_get_a_colon() {
+        // Whisper small writes "4.30 p.m."; the rewrite writes "4:30", which the guard then rejected.
+        assert_eq!(run(Mode::Clean, "Make it Wednesday at 4.30 p.m."), "Make it Wednesday at 4:30 p.m.");
+        assert_eq!(run(Mode::Technical, "standup is at 10.05 AM"), "Standup is at 10:05 AM.");
+        assert_eq!(run(Mode::Clean, "I am free from 4.30 to 5.30 p.m."), "I am free from 4:30 to 5:30 p.m.");
+        for same in ["It costs $4.30 am I right.", "Version 4.30 is out.", "It took 4.75 p.m. hours.", "Use 14.30 PM."]
+        {
+            assert_eq!(run(Mode::Clean, same), same);
+        }
     }
 
     #[test]

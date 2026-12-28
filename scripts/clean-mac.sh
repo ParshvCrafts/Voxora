@@ -25,6 +25,15 @@ sudo killall tccd 2>/dev/null; sleep 1
 cat > /tmp/key.swift <<'S'
 import CoreGraphics
 import Foundation
+if CommandLine.arguments[1] == "save" { // Cmd+S
+    for d in [true, false] {
+        let s = CGEvent(keyboardEventSource: nil, virtualKey: 1, keyDown: d)!
+        s.flags = .maskCommand
+        s.post(tap: .cghidEventTap)
+        usleep(50000)
+    }
+    exit(0)
+}
 let down = CommandLine.arguments[1] == "down"
 let e = CGEvent(keyboardEventSource: nil, virtualKey: 61, keyDown: down)!
 e.type = .flagsChanged
@@ -54,7 +63,8 @@ cp "$DATA/logs/"*.log "$OUT/" 2>/dev/null
   | grep -iE "microphone|entitlement" | tail -15 | tee "$OUT/tcc.txt"
 sqlite3 "$DATA/voxora.db" "SELECT id, status, total_ms, final_text FROM dictations"
 tail -20 "$OUT"/voxora*.log
-TEXT=$(perl -e 'alarm 20; exec @ARGV' osascript -e 'tell application "TextEdit" to get text of document 1')
+/tmp/key save; sleep 3
+TEXT=$(cat /tmp/target.txt) # what TextEdit really received
 echo "TextEdit now holds: ${TEXT:-nothing}"
 N=$(echo "$TEXT" | grep -oi "spoken into a microphone" | wc -l)
 [ "$N" -eq 2 ] && echo "PASS two real dictations, pasted into TextEdit" || { echo "FAIL real dictation ($N of 2 in TextEdit)"; exit 1; }

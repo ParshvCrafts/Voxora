@@ -197,7 +197,7 @@ Models and runtimes are not in the repo; the app downloads them on first run int
 ## Status
 
 Verified:
-- 117 automated tests on Windows, and the same core suite plus macOS key-map tests on macOS (text
+- 141 automated tests on Windows, and the same core suite plus macOS key-map tests on macOS (text
   pipeline, golden-case rules, math parser, guard, storage, gesture timing, resampling, archive
   safety), plus an opt-in live clipboard round-trip test on Windows (`cargo test -- --ignored`).
 - Windows, on the hardware above: `scripts/e2e.ps1` drives the real app through a virtual audio

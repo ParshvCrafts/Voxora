@@ -171,7 +171,8 @@ pub struct Engine {
     llm: RwLock<OpenAiCompat>,
     status: Mutex<EngineStatus>,
     tier: Mutex<Tier>,
-    priming: AtomicBool,
+    /// The prompt being prepared for the current recording.
+    priming: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     inject_lock: tokio::sync::Mutex<()>,
     /// Dictations are transcribed and pasted in the order they were spoken (tokio's Mutex is FIFO).
     process_lock: tokio::sync::Mutex<()>,
@@ -248,7 +249,7 @@ impl Engine {
             llm: RwLock::new(OpenAiCompat::new(&llm_endpoint(&settings), &settings.llm.model)),
             status: Mutex::new(EngineStatus { asr: "stopped".into(), llm: "stopped".into(), ..Default::default() }),
             tier: Mutex::default(),
-            priming: AtomicBool::new(false),
+            priming: Mutex::default(),
             store: Mutex::new(store),
             settings: RwLock::new(settings),
             session: Mutex::new(None),
@@ -486,17 +487,26 @@ impl Engine {
     /// still speaking. A GPU needs a fraction of a second, so it is left alone.
     fn prime_llm(self: &Arc<Self>, mode: Mode, app: String, terms: Vec<String>) {
         let on_cpu = !self.on_gpu() || self.status.lock().unwrap().llm.contains("CPU");
-        if !on_cpu || self.llm_server.read().unwrap().is_none() || self.priming.swap(true, Ordering::SeqCst) {
+        // While the previous dictation is still being rewritten, that one comes first.
+        if !on_cpu || self.llm_server.read().unwrap().is_none() || self.process_lock.try_lock().is_err() {
             return;
         }
-        let me = self.clone();
-        tauri::async_runtime::spawn(async move {
-            let (llm, t) = (me.llm.read().unwrap().clone(), Instant::now());
+        let llm = self.llm.read().unwrap().clone();
+        let task = tauri::async_runtime::spawn(async move {
+            let t = Instant::now();
             // Only a head start: if it fails, the rewrite itself reports the problem.
             let done = tokio::time::timeout(Duration::from_secs(20), llm.prime(mode, &app, &terms)).await;
             tracing::debug!(ok = matches!(done, Ok(Ok(()))), ms = t.elapsed().as_millis() as u64, "prompt prepared");
-            me.priming.store(false, Ordering::SeqCst);
         });
+        self.stop_priming();
+        *self.priming.lock().unwrap() = Some(task);
+    }
+
+    /// Hanging up makes the server stop reading. What it has read so far is kept.
+    fn stop_priming(&self) {
+        if let Some(task) = self.priming.lock().unwrap().take() {
+            task.abort();
+        }
     }
 
     fn session_live(&self, id: u64) -> bool {
@@ -625,6 +635,7 @@ impl Engine {
         *self.gesture.lock().unwrap() = Gesture::new(self.settings().hotkey.hold_threshold_ms);
         self.session.lock().unwrap().take();
         self.audio.cancel();
+        self.stop_priming();
     }
 
     fn cancel_recording(self: &Arc<Self>) {
@@ -1163,9 +1174,10 @@ impl Engine {
                 && !side.healthy().await
             {
                 tracing::warn!("rewrite engine unhealthy; restarting");
+                let on_cpu = me.status.lock().unwrap().llm.contains("CPU");
                 me.set_status(|st| st.llm = "restarting".into());
                 match side.restart(Duration::from_secs(120)).await {
-                    Ok(()) => me.set_status(|st| st.llm = "ready".into()),
+                    Ok(()) => me.set_status(|st| st.llm = if on_cpu { "ready (CPU)" } else { "ready" }.into()),
                     Err(e) => me.set_status(|st| st.llm = format!("error: {}", first_line(&e))),
                 }
             }
