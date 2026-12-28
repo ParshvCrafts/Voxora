@@ -60,7 +60,7 @@ screencapture -x "$OUT/1-before.png"
 count() { sqlite3 "$DATA/voxora.db" "SELECT count(*) FROM dictations WHERE status='inserted'"; }
 for n in 1 2 3; do # more than once: the microphone must open again
   [ $n -lt 3 ] || say -o /tmp/hello.aiff "Let's have lunch on Tuesday, actually no, make it Wednesday at noon."
-  /tmp/key down; sleep 1; afplay /tmp/hello.aiff & sleep 3; screencapture -x "$OUT/2-listening-$n.png"; wait; sleep 0.5; /tmp/key up
+  /tmp/key down; sleep 1; afplay /tmp/hello.aiff & PLAY=$!; sleep 3; screencapture -x "$OUT/2-listening-$n.png"; wait $PLAY; sleep 0.5; /tmp/key up
   for _ in $(seq 100); do [ "$(count)" -ge $n ] && break; sleep 2; done
   sleep 1; screencapture -x "$OUT/3-after-$n.png"
 done
