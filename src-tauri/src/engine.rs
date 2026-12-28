@@ -210,6 +210,8 @@ impl Engine {
                 }
                 s
             }
+            // Set up by an older version: the models in use are the user's choice now.
+            settings::LoadOutcome::Loaded(s) if s.onboarded => Settings { tuned: true, ..s },
             settings::LoadOutcome::Recovered { settings, backup, error } => {
                 tracing::error!("settings unreadable ({error}); moved to {}", backup.display());
                 settings
@@ -686,6 +688,9 @@ impl Engine {
             use_llm.then_some(&llm),
         )
         .await;
+        if let Some(side) = self.llm_server.read().unwrap().as_ref() {
+            side.trim_log();
+        }
         if let Some(why) = outcome.path.problem() {
             // Guard messages quote the user's words; logs keep only the kind (history has the text).
             let kind = if why.starts_with("guard") { "guard rejected the rewrite" } else { why };
@@ -892,7 +897,18 @@ impl Engine {
 
     pub fn update_settings(self: &Arc<Self>, mut new: Settings) -> Result<(), String> {
         validate(&new)?;
-        let model_changed = hardware::fit_language(&mut new);
+        let on_disk = |f: &str| self.paths.models.join(f).exists();
+        let mut model_changed = hardware::fit_language(&mut new);
+        // Back to English before the other model was downloaded: no need for it.
+        if new.asr.language == "en"
+            && new.asr.model == hardware::SMALL_MULTI
+            && !on_disk(hardware::SMALL_MULTI)
+            && self.settings().asr.language != "en"
+            && on_disk(hardware::SMALL_EN)
+        {
+            new.asr.model = hardware::SMALL_EN.into();
+            model_changed = true;
+        }
         let old = self.settings();
         settings::save(&self.paths.settings, &new).map_err(|e| format!("could not save settings: {e}"))?;
         *self.dict.write().unwrap() = Arc::new(DictMatcher::new(&new.dictionary));
@@ -910,8 +926,10 @@ impl Engine {
             tauri::async_runtime::spawn(async move {
                 if asr_changed {
                     *me.whisper.write().unwrap() = WhisperClient::new(new.asr.port);
-                    let old =
-                        std::mem::replace(&mut *me.asr.write().unwrap(), Arc::new(asr_sidecar(&me.paths, &new, true)));
+                    let old = std::mem::replace(
+                        &mut *me.asr.write().unwrap(),
+                        Arc::new(asr_sidecar(&me.paths, &new, me.on_gpu())),
+                    );
                     old.stop();
                     if me.missing_assets().contains(&"asr-model") {
                         me.set_status(|st| st.asr = "setup needed".into());
@@ -928,6 +946,12 @@ impl Engine {
                     } else {
                         let _ = me.start_llm().await;
                     }
+                }
+                // Setup stopped halfway, and this change (the rewrite switched off) means nothing
+                // more is needed: start what is there.
+                let waiting = me.status.lock().unwrap().asr == "setup needed";
+                if waiting && me.missing_assets().is_empty() {
+                    me.start_engines();
                 }
             });
         }
@@ -975,9 +999,10 @@ impl Engine {
                 });
                 return;
             }
+            // First: the servers must not be running while their files are replaced.
             place_vc_runtime(&me.app, &me.paths);
             // Setup may have changed the model or the runtime since this was built.
-            let fresh = Arc::new(asr_sidecar(&me.paths, &me.settings(), true));
+            let fresh = Arc::new(asr_sidecar(&me.paths, &me.settings(), me.on_gpu()));
             let old = std::mem::replace(&mut *me.asr.write().unwrap(), fresh);
             old.stop();
             let (a, l) = tokio::join!(me.start_asr(), me.start_llm());
@@ -992,8 +1017,27 @@ impl Engine {
         });
     }
 
+    fn on_gpu(&self) -> bool {
+        *self.tier.lock().unwrap() != Tier::Cpu
+    }
+
     async fn detect_hardware(self: &Arc<Self>) -> Tier {
-        let hw = tauri::async_runtime::spawn_blocking(hardware_info).await.unwrap_or_default();
+        let mut hw = tauri::async_runtime::spawn_blocking(hardware_info).await.unwrap_or_default();
+        // The GPU became usable after setup (new driver, new card), but the CPU builds are installed.
+        let whisper = self.paths.runtime.join("whisper");
+        if cfg!(windows)
+            && hw.tier != Tier::Cpu
+            && whisper.join(runtime_exe("whisper")).exists()
+            && !whisper.join("ggml-cuda.dll").exists()
+        {
+            let name = hw.gpu.take().unwrap_or_default();
+            let name = name.split(" · ").next().unwrap_or_default();
+            hw.problem = Some(format!(
+                "Found {name}, but Voxora was set up without it. To use it: quit Voxora, delete the \"runtime\" \
+                 folder in the data folder, and start Voxora again."
+            ));
+            hw.tier = Tier::Cpu;
+        }
         *self.tier.lock().unwrap() = hw.tier;
         self.set_status(|st| (st.gpu, st.gpu_problem) = (hw.gpu, hw.problem));
         hw.tier
@@ -1021,8 +1065,8 @@ impl Engine {
                 // First CUDA inference compiles kernels; do it now, not on the user's first words.
                 let w = self.whisper.read().unwrap().clone();
                 let _ = w.transcribe(&vec![0.0; audio::RATE as usize], "en", "").await;
-                let on_cpu = *self.tier.lock().unwrap() == Tier::Cpu;
-                self.set_status(|st| st.asr = if on_cpu { "ready (CPU)" } else { "ready" }.into());
+                let on_gpu = self.on_gpu();
+                self.set_status(|st| st.asr = if on_gpu { "ready" } else { "ready (CPU)" }.into());
             }
             Err(e) => self.set_status(|st| st.asr = format!("error: {}", first_line(e))),
         }
@@ -1040,8 +1084,8 @@ impl Engine {
             self.set_status(|st| st.llm = "starting".into());
             // Without a GPU the CPU build accepts the GPU flags and starts fine, so the number of
             // slots has to come from the hardware, not from which attempt this is.
-            let slots = if *self.tier.lock().unwrap() == Tier::Cpu { 1 } else { pipeline::PARALLEL };
-            let side = Arc::new(llm_sidecar(&self.paths, &s, true, slots));
+            let slots = if self.on_gpu() { pipeline::PARALLEL } else { 1 };
+            let side = Arc::new(llm_sidecar(&self.paths, &s, self.on_gpu(), slots));
             *self.llm_server.write().unwrap() = Some(side.clone());
             if let Err(e) = side.ensure_running(Duration::from_secs(120)).await {
                 tracing::warn!("GPU rewrite engine failed ({e}); retrying on CPU");

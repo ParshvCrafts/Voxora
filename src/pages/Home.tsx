@@ -72,6 +72,16 @@ export default function Home({ go }: { go: (page: string) => void }) {
           <h1>{status.paused ? "Voxora is paused." : `Hold ${key} and speak.`}</h1>
           <p>
             Let go, and clean text appears wherever your cursor is. Tap the key once to keep listening hands-free.
+            {!stats?.count && (
+              <>
+                {" "}
+                No {key} key?{" "}
+                <a href="#" onClick={() => go("settings")}>
+                  Choose another
+                </a>
+                .
+              </>
+            )}
           </p>
           <div className="status-line">
             <EngineStatus label="Speech" value={status.asr} />

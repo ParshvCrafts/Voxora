@@ -59,7 +59,7 @@ export default function Setup({ onDone }: { onDone: () => void }) {
         </h1>
         <p className="muted" style={{ margin: 0, maxWidth: 460 }}>
           {settings.onboarded
-            ? `The model you chose is not on this ${IS_MAC ? "Mac" : "PC"} yet: ${size}. To keep the one you have, choose it again in Settings.`
+            ? `Your last change in Settings needs a model that is not on this ${IS_MAC ? "Mac" : "PC"} yet, ${size}. To go back, undo that change.`
             : `Voxora runs entirely on this ${IS_MAC ? "Mac" : "PC"}. First it downloads its open-source speech and writing models, ${size}, once.`}
         </p>
       </div>

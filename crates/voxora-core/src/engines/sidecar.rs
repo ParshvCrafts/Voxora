@@ -45,8 +45,12 @@ impl Sidecar {
         format!("http://127.0.0.1:{}", self.spec.port)
     }
 
-    pub async fn healthy(&self) -> bool {
+    pub fn trim_log(&self) {
         cap_log(&self.spec.log_path, MAX_LOG);
+    }
+
+    pub async fn healthy(&self) -> bool {
+        self.trim_log();
         let url = format!("{}{}", self.url(), self.spec.health_path);
         matches!(self.http.get(url).send().await, Ok(r) if r.status().is_success())
     }
@@ -80,6 +84,9 @@ impl Sidecar {
             }
             if let Some(why) = self.child_exited() {
                 return Err(format!("{} {why}. Log tail:\n{}", self.spec.name, self.log_tail(12)));
+            }
+            if self.child.lock().unwrap().is_none() {
+                return Err(format!("{} was stopped while starting", self.spec.name));
             }
             if Instant::now() > deadline {
                 return Err(format!("{} not ready after {:?}", self.spec.name, ready_timeout));
