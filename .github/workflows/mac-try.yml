@@ -7,7 +7,7 @@ jobs:
   try:
     strategy:
       fail-fast: false
-      matrix: { driver: [blackhole-2ch, background-music] }
+      matrix: { driver: [blackhole-2ch, background-music], grant: ["yes", "no"] }
     runs-on: macos-15
     timeout-minutes: 12
     steps:
@@ -27,8 +27,8 @@ jobs:
           (time afplay /tmp/h.aiff) & (perl -e 'alarm 10; exec @ARGV' ffmpeg -loglevel error -f avfoundation -i ":$D" -t 5 -y /tmp/loop.wav || echo "ffmpeg $?"); wait
           ffmpeg -i /tmp/loop.wav -af volumedetect -f null - 2>&1 | grep -E 'volume|Duration'
           sed "s/\"BlackHole 2ch\"/\"$D\"/g" scripts/clean-mac.sh > /tmp/c.sh
-          bash /tmp/c.sh /Applications/Voxora.app shots || true
+          MIC_GRANT=${{ matrix.grant }} bash /tmp/c.sh /Applications/Voxora.app shots || true
           sudo sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "select service,client,auth_value,auth_reason from access where service like '%Micro%'"
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "try-${{ matrix.driver }}", path: shots }
+        with: { name: "try-${{ matrix.driver }}-${{ matrix.grant }}", path: shots }

@@ -17,7 +17,7 @@ grant() { # service, database
   sudo sqlite3 "$2" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier) VALUES ('$1','dev.voxora.desktop',0,2,3,1,'UNUSED');"
 }
 grant kTCCServiceAccessibility "/Library/Application Support/com.apple.TCC/TCC.db"
-grant kTCCServiceMicrophone "$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+[ "${MIC_GRANT:-yes}" = no ] || grant kTCCServiceMicrophone "$HOME/Library/Application Support/com.apple.TCC/TCC.db"
 sudo killall tccd 2>/dev/null; sleep 1
 
 cat > /tmp/key.swift <<'S'
@@ -40,12 +40,15 @@ for _ in $(seq 90); do curl -sf http://127.0.0.1:18181/health >/dev/null && brea
 sleep 8
 echo "" > /tmp/target.txt; open -a TextEdit /tmp/target.txt; sleep 4
 screencapture -x "$OUT/1-before.png"
-/tmp/key down; sleep 1; afplay /tmp/hello.aiff; screencapture -x "$OUT/2-listening.png"; sleep 0.5; /tmp/key up
-sleep 12; screencapture -x "$OUT/3-after.png"
+for n in 1 2 3; do # the first one may be silent: macOS connects the microphone while it runs
+  /tmp/key down; sleep 1; afplay /tmp/hello.aiff & sleep 3; screencapture -x "$OUT/2-listening-$n.png"; wait; sleep 0.5; /tmp/key up
+  sleep 10; screencapture -x "$OUT/3-after-$n.png"
+done
 
 cp "$DATA/logs/"*.log "$OUT/" 2>/dev/null
 /usr/bin/log show --start "$START" --predicate 'process == "tccd" AND eventMessage CONTAINS[c] "voxora"' --style compact 2>/dev/null \
   | grep -iE "microphone|entitlement" | tail -15 | tee "$OUT/tcc.txt"
+sqlite3 "$DATA/voxora.db" "SELECT id, status, total_ms, final_text FROM dictations"
 ROW=$(sqlite3 "$DATA/voxora.db" "SELECT status || ' | ' || final_text FROM dictations ORDER BY id DESC LIMIT 1")
 echo "dictation: ${ROW:-none}"
 tail -20 "$OUT"/voxora*.log
