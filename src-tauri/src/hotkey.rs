@@ -341,6 +341,11 @@ fn handle(s: &HookState, msg: u32, k: &KBDLLHOOKSTRUCT, pressed: impl Fn(u16) ->
     // keystroke in any app would arrive as Alt+key.
     if k.vkCode == s.dictation_vk.load(Ordering::Relaxed) {
         if down {
+            if !s.held.load(Ordering::Relaxed) && pressed(k.vkCode as u16) {
+                // Held since before the hook was installed again: the app has the key-down, so it
+                // must get the key-up too.
+                return false;
+            }
             let since_last = k.time.wrapping_sub(s.last_down.swap(k.time, Ordering::Relaxed));
             let mut new_press = !s.held.swap(true, Ordering::Relaxed);
             if !new_press && since_last > LONGEST_REPEAT_MS {
@@ -463,6 +468,15 @@ mod tests {
         s.recording.store(true, Ordering::Relaxed);
         assert!(!handle(&s, WM_KEYUP, &key(0x1B, 2), |_| false), "lone Esc key-up must pass");
         assert!(SEEN.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_key_held_since_before_the_hook_came_back_stays_with_the_app() {
+        let (s, seen) = watched();
+        assert!(!handle(&s, WM_SYSKEYDOWN, &key(0xA5, 1), |vk| vk == 0xA5), "a repeat, not a press");
+        assert!(!handle(&s, WM_KEYUP, &key(0xA5, 2), |_| false), "swallowed, it would leave Alt stuck");
+        assert!(seen.lock().unwrap().is_empty());
+        assert!(handle(&s, WM_SYSKEYDOWN, &key(0xA5, 3), |_| false), "the next press works");
     }
 
     #[test]

@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
@@ -27,6 +28,7 @@ pub struct Sidecar {
     child: Mutex<Option<Child>>,
     http: reqwest::Client,
     on_spawn: Option<SpawnHook>,
+    stopped: AtomicBool,
 }
 
 impl Sidecar {
@@ -40,7 +42,7 @@ impl Sidecar {
             .no_proxy()
             .build()
             .expect("static reqwest config");
-        Self { spec, child: Mutex::new(None), http, on_spawn }
+        Self { spec, child: Mutex::new(None), http, on_spawn, stopped: AtomicBool::new(false) }
     }
 
     pub fn url(&self) -> String {
@@ -72,8 +74,12 @@ impl Sidecar {
 
     /// Start (or adopt) the server and wait until it reports healthy.
     pub async fn ensure_running(&self, ready_timeout: Duration) -> Result<(), String> {
+        self.stopped.store(false, Ordering::SeqCst);
         if self.healthy().await {
             return Ok(());
+        }
+        if self.stopped() {
+            return Err(format!("{} was stopped while starting", self.spec.name));
         }
         let running = self.child.lock().unwrap().is_some() && self.child_exited().is_none();
         if !running {
@@ -131,7 +137,14 @@ impl Sidecar {
         Ok(())
     }
 
+    /// Somebody stopped it on purpose since it was last started. A start that fails for this reason
+    /// says nothing about the GPU.
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
     pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
         if let Some(mut c) = self.child.lock().unwrap().take() {
             let _ = c.kill();
             let _ = c.wait();
@@ -199,6 +212,38 @@ impl Drop for Sidecar {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[tokio::test]
+    async fn a_stop_while_loading_is_not_a_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = |args: &str| {
+            let (exe, args) = if cfg!(windows) {
+                (r"C:\Windows\System32\ping.exe", args.replace("SLOW", "-n 30 127.0.0.1"))
+            } else {
+                ("/bin/sleep", args.replace("SLOW", "30"))
+            };
+            let spec = Spec {
+                name: "test",
+                exe: exe.into(),
+                args: args.split(' ').map(String::from).collect(),
+                port: usable_port(0),
+                health_path: "/",
+                log_path: dir.path().join("s.log"),
+            };
+            Sidecar::new(spec, None)
+        };
+        let loading = start("SLOW");
+        let (res, ()) = tokio::join!(loading.ensure_running(Duration::from_secs(20)), async {
+            while loading.child.lock().unwrap().is_none() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            loading.stop();
+        });
+        assert!(res.is_err() && loading.stopped());
+        let crashes = start("--no-such-option");
+        assert!(crashes.ensure_running(Duration::from_secs(20)).await.is_err());
+        assert!(!crashes.stopped(), "this one deserves the processor");
+    }
 
     #[tokio::test]
     async fn repairs_go_on_until_one_works() {

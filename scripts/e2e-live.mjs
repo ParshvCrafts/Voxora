@@ -5,8 +5,8 @@
 // id, data folder, ports and dictation key (F20), and always cancels with Esc, so nothing is pasted.
 // Needs VB-Audio Virtual Cable and bench audio (scripts/gen-bench-audio.ps1), and the test copy:
 //   pnpm tauri build --debug --no-bundle --config '{"identifier":"dev.voxora.e2etest","productName":"VoxoraE2E"}'
-//   node scripts/e2e-live.mjs <path to that exe> <empty work folder> [long|recover|states|gpu]
-// "gpu" is not part of "all": it swaps the speech engine for a stand-in (example lost_gpu_server).
+//   node scripts/e2e-live.mjs <path to that exe> <empty work folder> [long|recover|states|gpu|restart]
+// "gpu" and "restart" are not part of "all": they swap the engines for a stand-in (example lost_gpu_server).
 import { spawn, execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -22,12 +22,14 @@ mkdirSync(data, { recursive: true });
 if (!existsSync(join(data, "models"))) symlinkSync(join(real, "models"), join(data, "models"), "junction");
 cpSync(join(real, "runtime/whisper"), join(data, "runtime/whisper"), { recursive: true });
 const engine = join(data, "runtime/whisper");
-if (only === "gpu") {
-  for (const f of ["gpu-lost", "gpu-gone"]) rmSync(join(engine, f), { force: true });
+const rewriter = join(data, "runtime/llama");
+if (["gpu", "restart"].includes(only)) {
+  for (const f of ["gpu-lost", "gpu-gone", "slow-load"]) rmSync(join(engine, f), { force: true });
   cpSync(join(root, "target/debug/examples/lost_gpu_server.exe"), join(engine, "whisper-server.exe"));
 }
+if (only === "restart") cpSync(join(root, "target/debug/examples/lost_gpu_server.exe"), join(rewriter, "llama-server.exe"));
 writeFileSync(join(data, "settings.json"), JSON.stringify({
-  hotkey: { dictation_key: "F20" }, asr: { port: ASR_PORT }, llm: { enabled: false },
+  hotkey: { dictation_key: "F20" }, asr: { port: ASR_PORT }, llm: { enabled: only === "restart", port: 18191 },
   audio: { device: "CABLE Output (VB-Audio Virtual Cable)" }, history: { enabled: false }, autostart: false, onboarded: true,
 }));
 
@@ -167,6 +169,22 @@ try {
     rmSync(join(engine, "gpu-gone")); rmSync(join(engine, "gpu-lost"), { force: true });
     await until("the GPU to be used again", async () => (await status()) === "ready", 90000);
     check("the GPU is used again once it works", true, await status());
+  }
+  if (only === "restart") {
+    // Loading takes a while; restarting or changing a setting meanwhile says nothing about the GPU.
+    const status = () => js(`window.__TAURI_INTERNALS__.invoke("get_status").then((s) => s.asr + ", " + s.llm)`);
+    const loaded = () => until("both engines", async () => !/starting|stopped/.test(await status()) && status(), 30000);
+    for (const dir of [engine, rewriter]) writeFileSync(join(dir, "slow-load"), "");
+    for (const [name, meddle] of [
+      ["restarted while loading", `window.__TAURI_INTERNALS__.invoke("restart_engines")`],
+      ["settings changed while loading", `window.__TAURI_INTERNALS__.invoke("get_settings").then((s) => { s.asr.language = "de"; s.llm.timeout_ms += 100; return window.__TAURI_INTERNALS__.invoke("save_settings", { settings: s }); })`],
+    ]) {
+      rmSync(join(engine, "gpu-lost"), { force: true });
+      await js(`window.__TAURI_INTERNALS__.invoke("restart_engines")`); await sleep(2000);
+      await js(meddle); await sleep(1500);
+      const s = await loaded(); await sleep(6000);
+      check(`${name}: both stay on the GPU`, s === "ready, ready" && (await status()) === s, await status());
+    }
   }
   ws.close();
 } catch (e) {

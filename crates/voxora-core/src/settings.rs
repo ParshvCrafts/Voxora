@@ -238,7 +238,16 @@ impl LoadOutcome {
 }
 
 pub fn load(path: &Path) -> LoadOutcome {
-    let text = match std::fs::read_to_string(path) {
+    let mut read = std::fs::read_to_string(path);
+    // A virus scanner or a backup can hold the file for a moment.
+    for _ in 0..20 {
+        if read.as_ref().map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |_| true) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        read = std::fs::read_to_string(path);
+    }
+    let text = match read {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return LoadOutcome::Fresh(Settings::default()),
         Err(e) => return recover(path, Settings::default(), e.to_string()),
@@ -285,9 +294,10 @@ fn readable_part(text: &str) -> Settings {
 
 fn recover(path: &Path, settings: Settings, error: String) -> LoadOutcome {
     let backup = path.with_extension("invalid.json");
-    let _ = std::fs::rename(path, &backup);
-    // The next start must find what was saved of it.
-    let _ = save(path, &settings);
+    // The next start must find what was saved of it. Never write over a file that has no backup.
+    if std::fs::rename(path, &backup).is_ok() {
+        let _ = save(path, &settings);
+    }
     LoadOutcome::Recovered { settings, backup, error }
 }
 
@@ -318,6 +328,29 @@ mod tests {
         std::fs::write(&p, r#"{"mode":"concise","llm":{"timeout_ms":900}}"#).unwrap();
         let s = load(&p).settings();
         assert_eq!((s.mode, s.llm.timeout_ms, s.llm.port), (Mode::Concise, 900, 18080));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_in_use_for_a_moment_is_not_lost() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        let theirs = Settings { mode: Mode::Math, ..Settings::default() };
+        save(&p, &theirs).unwrap();
+        let hold = || std::fs::OpenOptions::new().read(true).share_mode(0).open(&p).unwrap();
+        let scanner = hold();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(scanner);
+        });
+        assert!(matches!(load(&p), LoadOutcome::Loaded(s) if s == theirs));
+        release.join().unwrap();
+        // Held for longer than we wait: start with the defaults, but leave the file alone.
+        let scanner = hold();
+        assert!(matches!(load(&p), LoadOutcome::Recovered { .. }));
+        drop(scanner);
+        assert_eq!(load(&p).settings(), theirs);
     }
 
     #[test]

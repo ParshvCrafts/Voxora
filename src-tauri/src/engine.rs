@@ -179,7 +179,6 @@ pub struct Engine {
     inject_lock: tokio::sync::Mutex<()>,
     /// Dictations are transcribed and pasted in the order they were spoken (tokio's Mutex is FIFO).
     process_lock: tokio::sync::Mutex<()>,
-    restarting_llm: AtomicBool,
     /// Rewrite requests that failed in a row.
     llm_errors: AtomicU32,
     /// The speech engine has answered from the GPU since Voxora started.
@@ -187,6 +186,8 @@ pub struct Engine {
     /// One start of the speech engine at a time: the live words and the transcription after
     /// release can both find it down.
     asr_start: tokio::sync::Mutex<()>,
+    /// The same for the rewrite engine.
+    llm_start: tokio::sync::Mutex<()>,
     /// Counts what the pill was told to show, so a timed message only clears itself.
     overlay_seq: AtomicU64,
     /// The overlay window was last told to hide.
@@ -265,10 +266,10 @@ impl Engine {
             session_seq: AtomicU64::new(0),
             inject_lock: tokio::sync::Mutex::new(()),
             process_lock: tokio::sync::Mutex::new(()),
-            restarting_llm: AtomicBool::new(false),
             llm_errors: AtomicU32::new(0),
             gpu_worked: AtomicBool::new(false),
             asr_start: tokio::sync::Mutex::new(()),
+            llm_start: tokio::sync::Mutex::new(()),
             overlay_seq: AtomicU64::new(0),
             overlay_hidden: AtomicBool::new(true),
             dead_mic: AtomicBool::new(false),
@@ -1160,14 +1161,18 @@ impl Engine {
             let w = self.whisper.read().unwrap().clone();
             res = w.transcribe(&vec![0.0; audio::RATE as usize], "en", "").await.map(|_| ());
         }
+        // Unloaded, restarted or replaced while it was loading: whoever did that takes it from here.
+        if side.stopped() {
+            return Err("the speech engine was stopped while starting".into());
+        }
         if let Err(e) = &res
             && !on_cpu(&side)
         {
             // GPU busy, out of memory or too old.
             tracing::warn!("speech engine failed on the GPU: {e}");
             res = self.asr_to_cpu().await;
-            if res.is_ok() {
-                return Ok(());
+            if res.is_ok() || self.asr.read().unwrap().stopped() {
+                return res;
             }
         }
         match &res {
@@ -1234,12 +1239,17 @@ impl Engine {
     }
 
     async fn start_llm(self: &Arc<Self>) -> Result<(), String> {
+        let _one_at_a_time = self.llm_start.lock().await;
         let s = self.settings();
         if !s.llm.enabled {
+            if let Some(old) = self.llm_server.write().unwrap().take() {
+                old.stop();
+            }
             self.set_status(|st| st.llm = "off".into());
             return Ok(());
         }
         let llm = self.llm.read().unwrap().clone();
+        let mut server = None;
         if s.llm.managed {
             self.set_status(|st| st.llm = "starting".into());
             // Without a GPU the CPU build accepts the GPU flags and starts fine, so the number of
@@ -1247,12 +1257,20 @@ impl Engine {
             let slots = if self.on_gpu() { pipeline::PARALLEL } else { 1 };
             let side = Arc::new(llm_sidecar(&self.paths, &s, self.on_gpu(), slots));
             *self.llm_server.write().unwrap() = Some(side.clone());
+            server = Some(side.clone());
             if let Err(e) = side.ensure_running(Duration::from_secs(120)).await {
+                if side.stopped() {
+                    return Err(e); // see start_asr
+                }
                 tracing::warn!("GPU rewrite engine failed ({e}); retrying on CPU");
                 side.stop();
                 let cpu = Arc::new(llm_sidecar(&self.paths, &s, false, 1));
                 *self.llm_server.write().unwrap() = Some(cpu.clone());
+                server = Some(cpu.clone());
                 if let Err(e) = cpu.ensure_running(Duration::from_secs(120)).await {
+                    if cpu.stopped() {
+                        return Err(e);
+                    }
                     self.set_status(|st| st.llm = format!("error: {}", first_line(&e)));
                     return Err(e);
                 }
@@ -1263,11 +1281,13 @@ impl Engine {
         }
         match llm.warm_up().await {
             Ok(()) => {
+                self.llm_errors.store(0, Ordering::SeqCst); // those from while it was loading
                 if !self.status.lock().unwrap().llm.contains("CPU") {
                     self.set_status(|st| st.llm = "ready".into());
                 }
                 Ok(())
             }
+            Err(e) if server.is_some_and(|s| s.stopped()) => Err(e),
             Err(e) => {
                 self.set_status(|st| st.llm = format!("error: {}", first_line(&e)));
                 Err(e)
@@ -1279,11 +1299,10 @@ impl Engine {
     /// deterministic text). A server that lost its GPU still says it is healthy, so two failed
     /// requests in a row count as well.
     fn heal_llm(self: &Arc<Self>) {
-        if self.restarting_llm.swap(true, Ordering::SeqCst) {
-            return;
-        }
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
+            // Still loading, or already being restarted.
+            let Ok(_one_at_a_time) = me.llm_start.try_lock() else { return };
             let side = me.llm_server.read().unwrap().clone();
             if let Some(side) = side
                 && (me.llm_errors.load(Ordering::SeqCst) >= 2 || !side.healthy().await)
@@ -1294,10 +1313,10 @@ impl Engine {
                 me.set_status(|st| st.llm = "restarting".into());
                 match side.restart(Duration::from_secs(120)).await {
                     Ok(()) => me.set_status(|st| st.llm = if on_cpu { "ready (CPU)" } else { "ready" }.into()),
+                    Err(_) if side.stopped() => {}
                     Err(e) => me.set_status(|st| st.llm = format!("error: {}", first_line(&e))),
                 }
             }
-            me.restarting_llm.store(false, Ordering::SeqCst);
         });
     }
 
@@ -1403,14 +1422,19 @@ impl Engine {
         }
         for a in todo {
             let id = a.id;
-            let dest = match self.fetch(a).await {
+            // Hugging Face is blocked, and this file is too big for the second source. Not if some of
+            // it arrived: then the connection is only shaky, and setup can go on later.
+            let blocked =
+                || a.file == LlmSettings::default().model && !download::has_part(&self.paths.models.join(a.file));
+            let mut fetched = self.fetch(a).await;
+            if fetched.is_err() && blocked() {
+                // Or the network was away for a moment: the smaller model would stay for good.
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                fetched = self.fetch(a).await;
+            }
+            let dest = match fetched {
                 Ok(dest) => dest,
-                // Hugging Face is blocked, and this file is too big for the second source. Not if some
-                // of it arrived: then the connection is only shaky, and setup can go on later.
-                Err(e)
-                    if a.file == LlmSettings::default().model
-                        && !download::has_part(&self.paths.models.join(a.file)) =>
-                {
+                Err(e) if blocked() => {
                     tracing::warn!("{}: {e}; taking the smaller rewrite model", a.label);
                     let small = download::CATALOG.iter().find(|a| a.file == hardware::REWRITE_SMALL);
                     self.fetch(small.expect("in the catalog")).await?;

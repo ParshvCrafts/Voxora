@@ -264,6 +264,7 @@ fn keep_promise(
         }
     };
     let _ = ready.send(Ok(()));
+    let mut tries = 0;
     let give_back = loop {
         let mut msg = MSG::default();
         // Also answers what other programs send to the window, above all WM_RENDERFORMAT.
@@ -283,10 +284,16 @@ fn keep_promise(
             let ms = r.pasted.zip(r.read).map(|(p, r)| r.saturating_duration_since(p).as_millis() as u64);
             tracing::debug!(read_after_ms = ms, "clipboard restored after the paste");
             drop(r);
-            if let Err(e) = restore(&saved) {
-                tracing::warn!("clipboard restore failed: {e}");
+            // Another program can keep the clipboard to itself for a while; each try waits 0.5 s.
+            match restore(&saved) {
+                Err(e) if tries < 10 => tracing::warn!("clipboard restore failed, trying again: {e}"),
+                Err(e) => {
+                    tracing::error!("clipboard not restored: {e}");
+                    break None;
+                }
+                Ok(()) => break None,
             }
-            break None;
+            tries += 1;
         }
         std::thread::sleep(Duration::from_millis(5));
     };
@@ -480,6 +487,15 @@ mod tests {
             Ok(())
         })
         .unwrap();
+        wait(400);
+        theirs();
+
+        // Another program blocks the clipboard at the moment of the restore.
+        paste_with("blocked", &opts(), || Ok(())).unwrap();
+        assert_eq!(read_text().as_deref(), Some("blocked"));
+        let block = ClipGuard::open(None).unwrap();
+        wait(1200);
+        drop(block);
         wait(400);
         theirs();
 
