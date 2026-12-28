@@ -171,6 +171,7 @@ pub struct Engine {
     llm: RwLock<OpenAiCompat>,
     status: Mutex<EngineStatus>,
     tier: Mutex<Tier>,
+    priming: AtomicBool,
     inject_lock: tokio::sync::Mutex<()>,
     /// Dictations are transcribed and pasted in the order they were spoken (tokio's Mutex is FIFO).
     process_lock: tokio::sync::Mutex<()>,
@@ -247,6 +248,7 @@ impl Engine {
             llm: RwLock::new(OpenAiCompat::new(&llm_endpoint(&settings), &settings.llm.model)),
             status: Mutex::new(EngineStatus { asr: "stopped".into(), llm: "stopped".into(), ..Default::default() }),
             tier: Mutex::default(),
+            priming: AtomicBool::new(false),
             store: Mutex::new(store),
             settings: RwLock::new(settings),
             session: Mutex::new(None),
@@ -439,6 +441,7 @@ impl Engine {
         let s = self.settings();
         let target = target::foreground();
         let profile = resolve(&target.ctx, &s.app_rules, s.mode, s.auto_context);
+        let app = target.ctx.exe.clone();
         let id = self.session_seq.fetch_add(1, Ordering::SeqCst) + 1;
         *self.focus_target.lock().unwrap() = Some(target.clone());
         *self.session.lock().unwrap() = Some(Session { id, target, profile });
@@ -446,7 +449,7 @@ impl Engine {
         self.preview_closed.store(false, Ordering::SeqCst);
         self.dead_mic.store(false, Ordering::SeqCst);
         hotkey::set_recording(true);
-        tracing::info!(app = %self.session.lock().unwrap().as_ref().map(|s| s.target.ctx.exe.clone()).unwrap_or_default(), mode = ?profile.mode, "recording started");
+        tracing::info!(%app, mode = ?profile.mode, "recording started");
         self.overlay("listening", None, false);
 
         let audio = self.audio.clone();
@@ -462,11 +465,31 @@ impl Engine {
         if s.asr.live_preview {
             self.spawn_live(id);
         }
+        if s.llm.enabled && profile.mode.uses_llm() {
+            self.prime_llm(profile.mode, app, s.dictionary.terms.clone());
+        }
         let tx = self.tx.clone();
         let max = Duration::from_secs(u64::from(s.audio.max_recording_secs));
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(max).await;
             let _ = tx.send(Msg::MaxDuration(id));
+        });
+    }
+
+    /// On a CPU, reading the prompt takes longer than writing the answer. Do it while the user is
+    /// still speaking. A GPU needs a fraction of a second, so it is left alone.
+    fn prime_llm(self: &Arc<Self>, mode: Mode, app: String, terms: Vec<String>) {
+        let on_cpu = !self.on_gpu() || self.status.lock().unwrap().llm.contains("CPU");
+        if !on_cpu || self.llm_server.read().unwrap().is_none() || self.priming.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let (llm, t) = (me.llm.read().unwrap().clone(), Instant::now());
+            // Only a head start: if it fails, the rewrite itself reports the problem.
+            let done = tokio::time::timeout(Duration::from_secs(20), llm.prime(mode, &app, &terms)).await;
+            tracing::debug!(ok = matches!(done, Ok(Ok(()))), ms = t.elapsed().as_millis() as u64, "prompt prepared");
+            me.priming.store(false, Ordering::SeqCst);
         });
     }
 

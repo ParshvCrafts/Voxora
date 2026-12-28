@@ -7,7 +7,7 @@
 //   pnpm tauri build --debug --no-bundle --config '{"identifier":"dev.voxora.e2etest","productName":"VoxoraE2E"}'
 //   node scripts/e2e-live.mjs <path to that exe> <empty work folder> [long|recover|states]
 import { spawn, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, symlinkSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, symlinkSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const [exe, workArg, only = "all"] = process.argv.slice(2);
@@ -17,7 +17,9 @@ const real = join(process.env.LOCALAPPDATA, "Voxora");
 const data = join(work, "Voxora");
 const ASR_PORT = 18190, CDP_PORT = 19333;
 mkdirSync(data, { recursive: true });
-for (const d of ["models", "runtime"]) if (!existsSync(join(data, d))) symlinkSync(join(real, d), join(data, d), "junction");
+// Models are only read, so a link will do. The app writes into runtime (C++ runtime files), so that one is a copy.
+if (!existsSync(join(data, "models"))) symlinkSync(join(real, "models"), join(data, "models"), "junction");
+cpSync(join(real, "runtime/whisper"), join(data, "runtime/whisper"), { recursive: true });
 writeFileSync(join(data, "settings.json"), JSON.stringify({
   hotkey: { dictation_key: "F20" }, asr: { port: ASR_PORT }, llm: { enabled: false },
   audio: { device: "CABLE Output (VB-Audio Virtual Cable)" }, history: { enabled: false }, autostart: false, onboarded: true,

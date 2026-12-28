@@ -31,6 +31,12 @@ impl OpenAiCompat {
     pub async fn warm_up(&self) -> Result<(), String> {
         self.complete(prompts::messages(crate::mode::Mode::Clean, "warm up", "", &[]), 4).await.map(|_| ())
     }
+
+    /// Let the server read everything that comes before the transcript, so the rewrite that follows
+    /// only has to read the transcript. Takes seconds on a CPU when the mode or app changed.
+    pub async fn prime(&self, mode: crate::mode::Mode, app: &str, terms: &[String]) -> Result<(), String> {
+        self.complete(prompts::messages(mode, "", app, terms), 1).await.map(|_| ())
+    }
 }
 
 impl Rewriter for OpenAiCompat {
