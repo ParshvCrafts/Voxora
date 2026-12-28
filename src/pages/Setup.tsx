@@ -54,10 +54,13 @@ export default function Setup({ onDone }: { onDone: () => void }) {
     <div className="page" style={{ maxWidth: 600, paddingTop: 24 }}>
       <div style={{ textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", gap: 18 }}>
         <img src={logo} alt="" width={88} height={88} style={{ filter: "drop-shadow(0 4px 12px rgba(0,0,0,0.12))" }} />
-        <h1 style={{ fontSize: 30, fontWeight: 700, letterSpacing: "-0.025em", margin: 0 }}>Welcome to Voxora</h1>
+        <h1 style={{ fontSize: 30, fontWeight: 700, letterSpacing: "-0.025em", margin: 0 }}>
+          {settings.onboarded ? "One more download" : "Welcome to Voxora"}
+        </h1>
         <p className="muted" style={{ margin: 0, maxWidth: 460 }}>
-          Voxora runs entirely on this {IS_MAC ? "Mac" : "PC"}. First it downloads its open-source speech and writing
-          models, {size}, once.
+          {settings.onboarded
+            ? `The model you chose is not on this ${IS_MAC ? "Mac" : "PC"} yet: ${size}. To keep the one you have, choose it again in Settings.`
+            : `Voxora runs entirely on this ${IS_MAC ? "Mac" : "PC"}. First it downloads its open-source speech and writing models, ${size}, once.`}
         </p>
       </div>
 
@@ -68,7 +71,7 @@ export default function Setup({ onDone }: { onDone: () => void }) {
         <Item name="Verified files" help="Every file is pinned to an exact version and checked with SHA-256.">
           <ShieldCheck size={20} className="muted" />
         </Item>
-        <Item name={gpu ?? "CPU mode"} help={gpu ? "Speech and rewriting run on your GPU." : "No supported GPU found. The smaller model keeps it quick."}>
+        <Item name={gpu ?? "CPU mode"} help={gpu ? "Speech and rewriting run on your GPU." : `${status.gpu_problem ?? "No NVIDIA GPU found."} Smaller models keep it quick.`}>
           <Cpu size={20} className="muted" />
         </Item>
       </Section>

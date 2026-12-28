@@ -65,6 +65,13 @@ export default function App() {
     else document.documentElement.setAttribute("data-theme", t);
   }, [settings?.theme]);
 
+  const needsSetup = status.missing.length > 0;
+  // After the first setup, a missing model means the user just picked another one. Offer the
+  // download on Home, and keep the other pages open so they can change their mind.
+  useEffect(() => {
+    if (needsSetup) setPage("home");
+  }, [needsSetup]);
+
   const update = useCallback(
     (fn: (s: Settings) => void) => {
       if (!settings) return;
@@ -85,7 +92,6 @@ export default function App() {
         Voxora could not load its settings. {loadError}
       </div>
     ) : null;
-  const needsSetup = status.missing.length > 0;
 
   return (
     <AppCtx.Provider value={{ settings, status, update, toast }}>
@@ -114,7 +120,7 @@ export default function App() {
           </div>
         </nav>
         <main className="main">
-          {needsSetup ? (
+          {needsSetup && (!settings.onboarded || page === "home") ? (
             <Setup onDone={reload} />
           ) : page === "home" ? (
             <Home go={(p) => setPage(p as PageId)} />

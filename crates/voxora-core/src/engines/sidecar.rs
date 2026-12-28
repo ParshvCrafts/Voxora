@@ -46,6 +46,7 @@ impl Sidecar {
     }
 
     pub async fn healthy(&self) -> bool {
+        cap_log(&self.spec.log_path, MAX_LOG);
         let url = format!("{}{}", self.url(), self.spec.health_path);
         matches!(self.http.get(url).send().await, Ok(r) if r.status().is_success())
     }
@@ -94,7 +95,14 @@ impl Sidecar {
         if let Some(dir) = self.spec.log_path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let log = std::fs::File::create(&self.spec.log_path).map_err(|e| format!("log file: {e}"))?;
+        // The last run's log often holds the reason for a crash: keep one.
+        let _ = std::fs::rename(&self.spec.log_path, self.spec.log_path.with_extension("previous.log"));
+        // Append mode, so `cap_log` can empty the file while the server writes to it.
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.spec.log_path)
+            .map_err(|e| format!("log file: {e}"))?;
         let mut cmd = Command::new(&self.spec.exe);
         cmd.args(&self.spec.args).stdin(Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
         if let Some(dir) = self.spec.exe.parent() {
@@ -133,8 +141,57 @@ impl Sidecar {
     }
 }
 
+/// whisper-server logs about 2 KB per request and live words make several a second: 24 MB in half
+/// a day of use. Nothing else stops it while Voxora runs for weeks.
+const MAX_LOG: u64 = 16 << 20;
+
+fn cap_log(path: &std::path::Path, max: u64) {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > max)
+        && let Ok(f) = std::fs::OpenOptions::new().write(true).open(path)
+    {
+        let _ = f.set_len(0);
+    }
+}
+
+/// `want` if nothing uses it, otherwise a free port the system picks. Another program (or a port
+/// range Windows reserved) on our port would otherwise keep the engine from ever starting.
+pub fn usable_port(want: u16) -> u16 {
+    let free = |p: u16| std::net::TcpListener::bind(("127.0.0.1", p)).and_then(|l| l.local_addr()).map(|a| a.port());
+    free(want).or_else(|_| free(0)).unwrap_or(want)
+}
+
 impl Drop for Sidecar {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn a_log_is_emptied_while_its_writer_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("s.log");
+        let mut w = std::fs::OpenOptions::new().create(true).append(true).open(&p).unwrap();
+        w.write_all(&[b'x'; 100]).unwrap();
+        cap_log(&p, 100);
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), 100, "at the limit it stays");
+        w.write_all(b"y").unwrap();
+        cap_log(&p, 100);
+        w.write_all(b"after").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"after", "no gap of zeros where the old text was");
+    }
+
+    #[test]
+    fn a_taken_port_is_replaced_by_a_free_one() {
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let got = usable_port(port);
+        assert_ne!(got, port);
+        drop(taken);
+        assert_eq!(usable_port(port), port);
     }
 }

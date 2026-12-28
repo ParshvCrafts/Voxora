@@ -9,6 +9,11 @@ const LLM_MODELS = [
   { file: "Qwen3.5-4B-Q4_K_M.gguf", label: "Qwen3.5 4B, best quality" },
   { file: "Qwen3.5-2B-Q4_K_M.gguf", label: "Qwen3.5 2B, about 2x faster" },
 ];
+const SPEECH_MODELS = [
+  { file: "ggml-large-v3-turbo-q8_0.bin", label: "Whisper large turbo, best with a GPU" },
+  { file: "ggml-small.en-q8_0.bin", label: "Whisper small, English, fast on a CPU" },
+  { file: "ggml-small-q8_0.bin", label: "Whisper small, all languages" },
+];
 const LANGUAGES: [string, string][] = [
   ["en", "English"],
   ["auto", "Detect automatically"],
@@ -47,7 +52,7 @@ export default function SettingsPage() {
         <Item name="Dictation key" help={
             <>
               Hold to talk, tap for hands-free. Voxora reserves this key while it runs.
-              {!IS_MAC && " On keyboard layouts where Right Alt is AltGr (German, French, Polish and others), pick a different key."}
+              {!IS_MAC && " On keyboard layouts where Right Alt is AltGr (German, French, Polish and others), use a different key, such as Right Ctrl."}
             </>
           }>
           <select
@@ -146,7 +151,16 @@ export default function SettingsPage() {
             ))}
           </select>
         </Item>
-        <Item name="Use the GPU" help={status.gpu ?? (IS_MAC ? "Uses Apple silicon through Metal." : "No NVIDIA GPU found, so the CPU is used.")}>
+        <Item name="Speech model" help="Switching downloads the model if it isn't on disk yet.">
+          <select className="input" aria-label="Speech model" value={s.asr.model} onChange={(e) => update((x) => (x.asr.model = e.target.value))}>
+            {SPEECH_MODELS.filter((m) => s.asr.language === "en" || !m.file.includes(".en")).map((m) => (
+              <option key={m.file} value={m.file}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </Item>
+        <Item name="Use the GPU" help={status.gpu ?? (IS_MAC ? "Uses Apple silicon through Metal." : `${status.gpu_problem ?? "No NVIDIA GPU found."} The CPU is used.`)}>
           <Toggle label="Use the GPU" checked={s.asr.use_gpu} onChange={(v) => update((x) => (x.asr.use_gpu = v))} />
         </Item>
         <Item name="Show words while you speak" help="The pill shows what it hears so far. The pasted text is still cleaned up after you let go.">

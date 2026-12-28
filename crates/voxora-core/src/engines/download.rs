@@ -85,6 +85,24 @@ pub const CATALOG: &[Asset] = &[
         bytes: 874_188_075,
     },
     Asset {
+        id: "whisper-small-en-q8",
+        label: "Whisper small, English (Q8, 264 MB)",
+        kind: Kind::Model,
+        file: "ggml-small.en-q8_0.bin",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q8_0.bin",
+        sha256: "67a179f608ea6114bd3fdb9060e762b588a3fb3bd00c4387971be4d177958067",
+        bytes: 264_477_561,
+    },
+    Asset {
+        id: "whisper-small-q8",
+        label: "Whisper small, multilingual (Q8, 264 MB)",
+        kind: Kind::Model,
+        file: "ggml-small-q8_0.bin",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q8_0.bin",
+        sha256: "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f",
+        bytes: 264_464_607,
+    },
+    Asset {
         id: "silero-vad",
         label: "Silero VAD v6.2",
         kind: Kind::Model,
@@ -152,11 +170,16 @@ pub async fn download(url: &str, dest: &Path, sha256: &str, progress: impl Fn(u6
         .build()
         .map_err(|e| e.to_string())?;
 
+    let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
     let mut last_err = String::new();
-    for attempt in 0..4u32 {
+    let mut attempt = 0;
+    // Four failures in a row end it. On a shaky connection each try that brought new data starts
+    // the count again: gigabytes over bad Wi-Fi can break off many times and still get there.
+    while attempt < 4 {
         if attempt > 0 {
             tokio::time::sleep(Duration::from_secs(2u64.pow(attempt))).await;
         }
+        let before = size(&part);
         match fetch_into(&http, url, &part, &progress).await {
             Ok(()) => {
                 let got = sha256_file(&part).map_err(|e| e.to_string())?;
@@ -167,10 +190,13 @@ pub async fn download(url: &str, dest: &Path, sha256: &str, progress: impl Fn(u6
                 std::fs::rename(&part, dest).map_err(|e| e.to_string())?;
                 return Ok(dest.to_path_buf());
             }
-            Err(e) => last_err = e,
+            Err(e) => {
+                attempt = if size(&part) > before { 1 } else { attempt + 1 };
+                last_err = e;
+            }
         }
     }
-    Err(format!("download failed after retries: {last_err}"))
+    Err(format!("The download failed. Check your internet connection. ({last_err})"))
 }
 
 async fn fetch_into(
@@ -379,6 +405,33 @@ mod tests {
         tar_gz(&bad, &[("x/../../evil", b"x")]);
         assert!(extract(&bad, &dir.path().join("out2")).is_err());
         assert!(!dir.path().join("evil").exists());
+    }
+
+    /// A server that hands out a few bytes per connection, then hangs up: more breaks than the
+    /// four attempts, but each one makes progress.
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_keeps_breaking_still_finishes() {
+        use std::net::TcpListener;
+        const BODY: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/f.bin", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let mut c = c.unwrap();
+                let mut buf = [0u8; 2048];
+                let n = c.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                let from: usize =
+                    req.split("range: bytes=").nth(1).and_then(|r| r.split('-').next()?.parse().ok()).unwrap_or(0);
+                let rest = &BODY[from..];
+                let _ = write!(c, "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\n\r\n", rest.len());
+                let _ = c.write_all(&rest[..rest.len().min(5)]);
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("f.bin");
+        download(&url, &dest, &hex(&Sha256::digest(BODY)), |_, _| {}).await.unwrap();
+        assert_eq!(std::fs::read(dest).unwrap(), BODY);
     }
 
     #[test]

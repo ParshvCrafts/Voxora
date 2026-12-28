@@ -137,6 +137,11 @@ pub fn request_permission() {
         .spawn();
 }
 
+/// Left Option types the same characters, so Right Option is free on every layout.
+pub fn right_alt_types_characters() -> bool {
+    false
+}
+
 /// What is missing for the hotkey and pasting to work, in words for the UI.
 pub fn permission_problem() -> Option<&'static str> {
     (!accessibility_granted() || !TAP_RUNNING.load(Ordering::Relaxed)).then_some(

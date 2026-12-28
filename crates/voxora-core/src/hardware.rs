@@ -1,0 +1,146 @@
+//! What this computer can run, and the settings that fit it (D28). The defaults suit a GPU with
+//! 6 GB or more; on anything smaller they would make every dictation take many seconds.
+
+use crate::settings::{AsrSettings, LlmSettings, Settings};
+
+/// English only: fewer errors than the multilingual model of the same size.
+pub const SMALL_EN: &str = "ggml-small.en-q8_0.bin";
+pub const SMALL_MULTI: &str = "ggml-small-q8_0.bin";
+pub const REWRITE_SMALL: &str = "Qwen3.5-2B-Q4_K_M.gguf";
+/// The rewrite's time limit on a CPU: with the GPU's 2.5 s, 7 of 17 benchmark rewrites were cut off.
+const CPU_REWRITE_TIMEOUT_MS: u64 = 8000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tier {
+    #[default]
+    Cpu,
+    /// Room for the speech model and the small rewrite model only.
+    SmallGpu,
+    Gpu,
+}
+
+/// CUDA 12 builds need driver 527.41 or newer; older ones silently run on the CPU.
+const MIN_DRIVER: (u32, u32) = (527, 41);
+/// Both default models take 4.3 GB; with the small rewrite model it is about 3 GB.
+const FULL_MIB: f32 = 5500.0;
+const SMALL_MIB: f32 = 3500.0;
+
+/// Which models an NVIDIA card can hold, or why it cannot be used.
+pub fn nvidia_tier(vram_mib: f32, driver: &str) -> Result<Tier, String> {
+    let mut parts = driver.split('.').map(|p| p.trim().parse::<u32>().unwrap_or(0));
+    let version = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    if version < MIN_DRIVER {
+        return Err(format!("its driver ({driver}) is too old. Update it to 528 or newer to use the GPU"));
+    }
+    if vram_mib < SMALL_MIB {
+        return Err(format!("it has only {:.0} GB of memory", vram_mib / 1024.0));
+    }
+    Ok(if vram_mib < FULL_MIB { Tier::SmallGpu } else { Tier::Gpu })
+}
+
+/// First setup only: replace defaults that are too heavy for this computer. Choices the user
+/// already made are kept.
+pub fn tune(s: &mut Settings, tier: Tier) {
+    if s.tuned {
+        return;
+    }
+    s.tuned = true;
+    let (asr, llm) = (AsrSettings::default(), LlmSettings::default());
+    if tier == Tier::Cpu && s.asr.model == asr.model {
+        s.asr.model = SMALL_EN.into();
+    }
+    if tier == Tier::Cpu && s.llm.timeout_ms == llm.timeout_ms {
+        s.llm.timeout_ms = CPU_REWRITE_TIMEOUT_MS;
+    }
+    if tier != Tier::Gpu && s.llm.managed && s.llm.model == llm.model {
+        s.llm.model = REWRITE_SMALL.into();
+    }
+    fit_language(s);
+}
+
+/// The English-only speech model cannot do other languages. Returns whether it was replaced.
+pub fn fit_language(s: &mut Settings) -> bool {
+    let wrong = s.asr.model == SMALL_EN && s.asr.language != "en";
+    if wrong {
+        s.asr.model = SMALL_MULTI.into();
+    }
+    wrong
+}
+
+/// Threads for speech recognition on a CPU: the physical cores, within reason. whisper.cpp's own
+/// default is always 4.
+pub fn cpu_threads(logical: usize) -> usize {
+    (logical / 2).clamp(4, 8).min(logical.max(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engines::download::CATALOG;
+
+    #[test]
+    fn nvidia_cards_are_sorted_by_memory_and_driver() {
+        assert_eq!(nvidia_tier(8188.0, "621.40"), Ok(Tier::Gpu));
+        assert_eq!(nvidia_tier(6144.0, "551.61"), Ok(Tier::Gpu));
+        assert_eq!(nvidia_tier(4096.0, "551.61"), Ok(Tier::SmallGpu));
+        assert!(nvidia_tier(2048.0, "551.61").unwrap_err().contains("2 GB"));
+        assert_eq!(nvidia_tier(8192.0, "527.41"), Ok(Tier::Gpu));
+        assert!(nvidia_tier(8192.0, "527.37").unwrap_err().contains("too old"));
+        assert!(nvidia_tier(8192.0, "474.44").is_err());
+        assert!(nvidia_tier(8192.0, "[N/A]").is_err(), "unknown driver: do not assume it works");
+    }
+
+    #[test]
+    fn a_cpu_gets_models_it_can_run_and_a_big_gpu_keeps_the_defaults() {
+        let mut s = Settings::default();
+        tune(&mut s, Tier::Gpu);
+        assert_eq!(s, Settings { tuned: true, ..Settings::default() });
+
+        let mut s = Settings::default();
+        tune(&mut s, Tier::SmallGpu);
+        assert_eq!((s.asr.model, s.llm.model.as_str()), (AsrSettings::default().model, REWRITE_SMALL));
+
+        let mut s = Settings::default();
+        tune(&mut s, Tier::Cpu);
+        assert_eq!((s.asr.model.as_str(), s.llm.model.as_str(), s.llm.timeout_ms), (SMALL_EN, REWRITE_SMALL, 8000));
+    }
+
+    #[test]
+    fn a_later_choice_is_never_overridden() {
+        let mut s = Settings::default();
+        tune(&mut s, Tier::Cpu);
+        // The user picks the large model on a CPU: setup downloads it and keeps the choice.
+        s.asr.model = AsrSettings::default().model;
+        let chosen = s.clone();
+        tune(&mut s, Tier::Cpu);
+        assert_eq!(s, chosen);
+    }
+
+    #[test]
+    fn another_language_never_runs_on_the_english_model() {
+        let mut s = Settings::default();
+        s.asr.language = "es".into();
+        tune(&mut s, Tier::Cpu);
+        assert_eq!(s.asr.model, SMALL_MULTI);
+
+        let mut s = Settings::default();
+        tune(&mut s, Tier::Cpu);
+        assert!(!fit_language(&mut s));
+        s.asr.language = "auto".into();
+        assert!(fit_language(&mut s));
+        assert_eq!(s.asr.model, SMALL_MULTI);
+    }
+
+    #[test]
+    fn every_model_setup_can_choose_is_downloadable() {
+        let d = Settings::default();
+        for f in [SMALL_EN, SMALL_MULTI, REWRITE_SMALL, &d.asr.model, &d.llm.model] {
+            assert!(CATALOG.iter().any(|a| a.file == f), "{f}");
+        }
+    }
+
+    #[test]
+    fn threads_follow_the_cores() {
+        assert_eq!([2, 4, 8, 12, 32].map(cpu_threads), [2, 4, 4, 6, 8]);
+    }
+}

@@ -9,6 +9,7 @@ pub mod context;
 pub mod engines;
 pub mod gesture;
 pub mod guard;
+pub mod hardware;
 pub mod live;
 pub mod math;
 pub mod mode;

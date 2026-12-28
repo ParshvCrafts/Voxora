@@ -107,11 +107,11 @@ export function EngineStatus({ label, value }: { label: string; value: string })
       : value === "off" || value === "stopped"
         ? ""
         : "warn";
-  const text = value.startsWith("ready") ? "Ready" : value === "off" ? "Off" : value.startsWith("error") ? "Needs attention" : "Starting";
+  const text = value === "ready (CPU)" ? "Ready on CPU" : value.startsWith("ready") ? "Ready" : value === "off" ? "Off" : value.startsWith("error") ? "Needs attention" : "Starting";
   return (
     <span title={value}>
       <span className={`dot ${tone}`} />
-      {label} {text.toLowerCase()}
+      {label} {text.toLowerCase().replace("cpu", "CPU")}
     </span>
   );
 }

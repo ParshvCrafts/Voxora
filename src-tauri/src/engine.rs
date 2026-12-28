@@ -22,9 +22,10 @@ use voxora_core::asr_filter;
 use voxora_core::context::{AppContext, Profile, resolve};
 use voxora_core::engines::download::{self, Asset, Kind};
 use voxora_core::engines::llm::OpenAiCompat;
-use voxora_core::engines::sidecar::{Sidecar, Spec};
+use voxora_core::engines::sidecar::{Sidecar, Spec, usable_port};
 use voxora_core::engines::whisper::{WhisperClient, vocabulary_prompt};
 use voxora_core::gesture::{Action, Gesture, Input, State};
+use voxora_core::hardware::{self, Tier};
 use voxora_core::live::Live;
 use voxora_core::mode::Mode;
 use voxora_core::normalize::DictMatcher;
@@ -134,6 +135,8 @@ pub struct EngineStatus {
     pub missing: Vec<&'static str>,
     pub paused: bool,
     pub gpu: Option<String>,
+    /// There is an NVIDIA GPU, but it cannot be used: which one and why.
+    pub gpu_problem: Option<String>,
     /// macOS: what permission is missing, in words for the UI. Always None on Windows.
     pub permission: Option<&'static str>,
     /// Setup is downloading or unpacking; the UI must not start a second one.
@@ -167,6 +170,7 @@ pub struct Engine {
     whisper: RwLock<WhisperClient>,
     llm: RwLock<OpenAiCompat>,
     status: Mutex<EngineStatus>,
+    tier: Mutex<Tier>,
     inject_lock: tokio::sync::Mutex<()>,
     /// Dictations are transcribed and pasted in the order they were spoken (tokio's Mutex is FIFO).
     process_lock: tokio::sync::Mutex<()>,
@@ -198,13 +202,27 @@ impl Engine {
     pub fn new(app: AppHandle) -> (Arc<Self>, UnboundedReceiver<Msg>) {
         let paths = Paths::new();
         let _ = std::fs::create_dir_all(&paths.root);
-        let settings = match settings::load(&paths.settings) {
+        let mut settings = match settings::load(&paths.settings) {
+            // Right Alt types @, { or the euro sign on many keyboards; taking it would break them.
+            settings::LoadOutcome::Fresh(mut s) => {
+                if hotkey::right_alt_types_characters() {
+                    s.hotkey.dictation_key = "RightCtrl".into();
+                }
+                s
+            }
             settings::LoadOutcome::Recovered { settings, backup, error } => {
                 tracing::error!("settings unreadable ({error}); moved to {}", backup.display());
                 settings
             }
             other => other.settings(),
         };
+        for port in [&mut settings.asr.port, &mut settings.llm.port] {
+            let got = usable_port(*port);
+            if got != *port {
+                tracing::warn!("port {port} is taken; using {got}");
+                *port = got;
+            }
+        }
         let store = Store::open(&paths.db).unwrap_or_else(|e| {
             tracing::error!("history database unavailable ({e}); using in-memory store");
             Store::open_in_memory().expect("in-memory sqlite")
@@ -228,6 +246,7 @@ impl Engine {
             whisper: RwLock::new(WhisperClient::new(settings.asr.port)),
             llm: RwLock::new(OpenAiCompat::new(&llm_endpoint(&settings), &settings.llm.model)),
             status: Mutex::new(EngineStatus { asr: "stopped".into(), llm: "stopped".into(), ..Default::default() }),
+            tier: Mutex::default(),
             store: Mutex::new(store),
             settings: RwLock::new(settings),
             session: Mutex::new(None),
@@ -871,8 +890,9 @@ impl Engine {
 
     // ───────────────────────── settings ─────────────────────────
 
-    pub fn update_settings(self: &Arc<Self>, new: Settings) -> Result<(), String> {
+    pub fn update_settings(self: &Arc<Self>, mut new: Settings) -> Result<(), String> {
         validate(&new)?;
+        let model_changed = hardware::fit_language(&mut new);
         let old = self.settings();
         settings::save(&self.paths.settings, &new).map_err(|e| format!("could not save settings: {e}"))?;
         *self.dict.write().unwrap() = Arc::new(DictMatcher::new(&new.dictionary));
@@ -893,17 +913,28 @@ impl Engine {
                     let old =
                         std::mem::replace(&mut *me.asr.write().unwrap(), Arc::new(asr_sidecar(&me.paths, &new, true)));
                     old.stop();
-                    let _ = me.start_asr().await;
+                    if me.missing_assets().contains(&"asr-model") {
+                        me.set_status(|st| st.asr = "setup needed".into());
+                    } else {
+                        let _ = me.start_asr().await;
+                    }
                 }
                 if llm_changed {
                     if let Some(old) = me.llm_server.write().unwrap().take() {
                         old.stop();
                     }
-                    let _ = me.start_llm().await;
+                    if me.missing_assets().iter().any(|a| a.starts_with("llm") || a.starts_with("llama")) {
+                        me.set_status(|st| st.llm = "setup needed".into());
+                    } else {
+                        let _ = me.start_llm().await;
+                    }
                 }
             });
         }
         crate::tray::refresh(&self.app);
+        if model_changed {
+            let _ = self.app.emit("settings", ());
+        }
         Ok(())
     }
 
@@ -936,8 +967,7 @@ impl Engine {
     pub fn start_engines(self: &Arc<Self>) {
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
-            let gpu = tauri::async_runtime::spawn_blocking(gpu_info).await.ok().flatten();
-            me.set_status(|st| st.gpu = gpu);
+            me.detect_hardware().await;
             if !me.missing_assets().is_empty() {
                 me.set_status(|st| {
                     st.asr = "setup needed".into();
@@ -945,6 +975,11 @@ impl Engine {
                 });
                 return;
             }
+            place_vc_runtime(&me.app, &me.paths);
+            // Setup may have changed the model or the runtime since this was built.
+            let fresh = Arc::new(asr_sidecar(&me.paths, &me.settings(), true));
+            let old = std::mem::replace(&mut *me.asr.write().unwrap(), fresh);
+            old.stop();
             let (a, l) = tokio::join!(me.start_asr(), me.start_llm());
             if let Err(e) = a {
                 tracing::error!("speech engine: {e}");
@@ -953,9 +988,15 @@ impl Engine {
                 tracing::error!("rewrite engine: {e}");
             }
             // Models are in VRAM now; show real usage.
-            let gpu = tauri::async_runtime::spawn_blocking(gpu_info).await.ok().flatten();
-            me.set_status(|st| st.gpu = gpu);
+            me.detect_hardware().await;
         });
+    }
+
+    async fn detect_hardware(self: &Arc<Self>) -> Tier {
+        let hw = tauri::async_runtime::spawn_blocking(hardware_info).await.unwrap_or_default();
+        *self.tier.lock().unwrap() = hw.tier;
+        self.set_status(|st| (st.gpu, st.gpu_problem) = (hw.gpu, hw.problem));
+        hw.tier
     }
 
     async fn start_asr(self: &Arc<Self>) -> Result<(), String> {
@@ -980,7 +1021,8 @@ impl Engine {
                 // First CUDA inference compiles kernels; do it now, not on the user's first words.
                 let w = self.whisper.read().unwrap().clone();
                 let _ = w.transcribe(&vec![0.0; audio::RATE as usize], "en", "").await;
-                self.set_status(|st| st.asr = "ready".into());
+                let on_cpu = *self.tier.lock().unwrap() == Tier::Cpu;
+                self.set_status(|st| st.asr = if on_cpu { "ready (CPU)" } else { "ready" }.into());
             }
             Err(e) => self.set_status(|st| st.asr = format!("error: {}", first_line(e))),
         }
@@ -998,7 +1040,7 @@ impl Engine {
             self.set_status(|st| st.llm = "starting".into());
             // Without a GPU the CPU build accepts the GPU flags and starts fine, so the number of
             // slots has to come from the hardware, not from which attempt this is.
-            let slots = if self.status.lock().unwrap().gpu.is_some() { pipeline::PARALLEL } else { 1 };
+            let slots = if *self.tier.lock().unwrap() == Tier::Cpu { 1 } else { pipeline::PARALLEL };
             let side = Arc::new(llm_sidecar(&self.paths, &s, true, slots));
             *self.llm_server.write().unwrap() = Some(side.clone());
             if let Err(e) = side.ensure_running(Duration::from_secs(120)).await {
@@ -1087,17 +1129,22 @@ impl Engine {
     /// What setup still has to fetch on this machine: speech parts, and the AI rewrite parts
     /// (listed even when the rewrite is off, so the UI can show what turning it on costs).
     fn setup_todo(&self) -> (Vec<&'static Asset>, Vec<&'static Asset>) {
-        let gpu = self.status.lock().unwrap().gpu.is_some();
-        // A 4B model on CPU would miss the rewrite timeout most of the time; install switches to 2B.
-        let small = !gpu || self.settings().llm.model.contains("2B");
+        let tier = *self.tier.lock().unwrap();
+        #[cfg(windows)]
+        let gpu = tier != Tier::Cpu;
+        let mut s = self.settings();
+        hardware::tune(&mut s, tier); // what `install` will pick
         #[cfg(windows)]
         let (whisper_rt, llama_rt) =
             (Some(if gpu { "whisper-cuda" } else { "whisper-cpu" }), if gpu { "llama-cuda" } else { "llama-cpu" });
         #[cfg(target_os = "macos")]
         let (whisper_rt, llama_rt) = (None::<&str>, "llama-macos"); // whisper-server ships in the app bundle
+        let model = |file: &str| download::CATALOG.iter().find(|a| a.file == file).map(|a| a.id);
         let mut speech: Vec<&str> = whisper_rt.into_iter().collect();
-        speech.extend(["silero-vad", "whisper-large-v3-turbo-q8"]);
-        let rewrite = [llama_rt, if small { "qwen3.5-2b" } else { "qwen3.5-4b" }];
+        speech.push("silero-vad");
+        speech.extend(model(&s.asr.model));
+        let mut rewrite = vec![llama_rt];
+        rewrite.extend(model(&s.llm.model));
         let missing = |ids: &[&str]| -> Vec<&'static Asset> {
             ids.iter()
                 .filter_map(|id| download::asset(id))
@@ -1117,13 +1164,17 @@ impl Engine {
     }
 
     async fn install_inner(self: &Arc<Self>) -> Result<(), String> {
-        let gpu = self.status.lock().unwrap().gpu.is_some();
-        if !gpu && self.settings().llm.model.contains("4B") {
-            let mut s = self.settings();
-            s.llm.model = "Qwen3.5-2B-Q4_K_M.gguf".into();
-            self.update_settings(s)?;
+        let tier = self.detect_hardware().await;
+        let mut s = self.settings();
+        if !s.tuned {
+            // Straight into the settings: no engine runs yet, `start_engines` picks them up.
+            hardware::tune(&mut s, tier);
+            settings::save(&self.paths.settings, &s).map_err(|e| format!("could not save settings: {e}"))?;
+            *self.llm.write().unwrap() = OpenAiCompat::new(&llm_endpoint(&s), &s.llm.model);
+            *self.settings.write().unwrap() = s.clone();
+            tracing::info!(?tier, speech = %s.asr.model, rewrite = %s.llm.model, "models chosen for this computer");
+            let _ = self.app.emit("settings", ());
         }
-        let s = self.settings();
         let (mut todo, rewrite) = self.setup_todo();
         if s.llm.enabled && s.llm.managed {
             todo.extend(rewrite);
@@ -1242,10 +1293,42 @@ fn link_cuda_runtime(p: &Paths) {
     }
 }
 
+/// The engines are built with Visual C++ and need its runtime, which a clean Windows does not have
+/// (they then exit at once with 0xC0000135). Voxora ships the files and puts them next to each
+/// server, where Windows looks first, so an outdated copy in System32 cannot get in the way.
+#[cfg(windows)]
+fn place_vc_runtime(app: &AppHandle, p: &Paths) {
+    let Ok(from) = app.path().resource_dir().map(|d| d.join("vcrt")) else { return };
+    let Ok(files) = std::fs::read_dir(&from) else {
+        return tracing::warn!("Visual C++ runtime files are missing from {}", from.display());
+    };
+    for f in files.flatten() {
+        for server in ["whisper", "llama"] {
+            let to = p.runtime.join(server).join(f.file_name());
+            let len = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).ok();
+            if to.parent().is_some_and(|d| d.exists())
+                && len(&to) != len(&f.path())
+                && let Err(e) = std::fs::copy(f.path(), &to)
+            {
+                tracing::warn!("cannot place {}: {e}", to.display());
+            }
+        }
+    }
+}
+#[cfg(target_os = "macos")]
+fn place_vc_runtime(_app: &AppHandle, _p: &Paths) {}
+
+/// A model path for a server's command line. whisper.cpp for Windows reads its arguments in the
+/// system's old code page, so it cannot open a path through a user folder like `C:\Users\José`.
+/// Servers run in `runtime/<name>`, so a relative path avoids the user's name.
+fn model_arg(p: &Paths, file: &str) -> String {
+    if cfg!(windows) { format!("..\\..\\models\\{file}") } else { p.models.join(file).display().to_string() }
+}
+
 fn asr_sidecar(p: &Paths, s: &Settings, gpu: bool) -> Sidecar {
     let mut args = vec![
         "-m".into(),
-        p.models.join(&s.asr.model).display().to_string(),
+        model_arg(p, &s.asr.model),
         "--host".into(),
         "127.0.0.1".into(),
         "--port".into(),
@@ -1253,10 +1336,15 @@ fn asr_sidecar(p: &Paths, s: &Settings, gpu: bool) -> Sidecar {
         "-nt".into(),
         "--vad".into(),
         "-vm".into(),
-        p.models.join("ggml-silero-v6.2.0.bin").display().to_string(),
+        model_arg(p, "ggml-silero-v6.2.0.bin"),
     ];
-    if !gpu || !s.asr.use_gpu {
+    let on_gpu = gpu && s.asr.use_gpu;
+    if !on_gpu {
         args.push("-ng".into());
+    }
+    if cfg!(windows) && !(on_gpu && p.runtime.join("whisper").join("ggml-cuda.dll").exists()) {
+        let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+        args.extend(["-t".into(), hardware::cpu_threads(logical).to_string()]);
     }
     Sidecar::new(
         Spec {
@@ -1278,7 +1366,7 @@ fn llm_sidecar(p: &Paths, s: &Settings, gpu: bool, slots: usize) -> Sidecar {
     let context = if slots > 1 { 8192 } else { 4096 };
     let args = vec![
         "-m".into(),
-        p.models.join(&s.llm.model).display().to_string(),
+        model_arg(p, &s.llm.model),
         "--host".into(),
         "127.0.0.1".into(),
         "--port".into(),
@@ -1340,36 +1428,88 @@ fn validate(s: &Settings) -> Result<(), String> {
     Ok(())
 }
 
+/// What inference can run on. `gpu` is the label for the UI, `problem` why a GPU is not used.
+#[derive(Default)]
+pub struct Hardware {
+    tier: Tier,
+    gpu: Option<String>,
+    problem: Option<String>,
+}
+
 /// "Apple M2 · 16 GB unified memory" on Apple silicon (Metal). Intel Macs get CPU builds.
 #[cfg(target_os = "macos")]
-pub fn gpu_info() -> Option<String> {
+fn hardware_info() -> Hardware {
     if !cfg!(target_arch = "aarch64") {
-        return None;
+        return Hardware::default();
     }
     let sysctl = |k: &str| {
         let o = std::process::Command::new("sysctl").args(["-n", k]).output().ok()?;
         Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
     };
     let chip = sysctl("machdep.cpu.brand_string").filter(|c| !c.is_empty()).unwrap_or_else(|| "Apple silicon".into());
-    let mem = sysctl("hw.memsize").and_then(|m| m.parse::<f64>().ok()).map(|b| b / 1_073_741_824.0);
-    Some(match mem {
+    let gb = sysctl("hw.memsize").and_then(|m| m.parse::<f64>().ok()).map(|b| b / 1_073_741_824.0);
+    // Memory is shared with everything else: on an 8 GB Mac both default models take over half.
+    let tier = if gb.is_some_and(|gb| gb < 12.0) { Tier::SmallGpu } else { Tier::Gpu };
+    let label = match gb {
         Some(gb) => format!("{chip} · {gb:.0} GB unified memory"),
         None => chip,
+    };
+    Hardware { tier, gpu: Some(label), problem: None }
+}
+
+/// "NVIDIA GeForce RTX 4060 Laptop GPU · 4.3 / 8.0 GB", or nothing without an NVIDIA GPU.
+#[cfg(windows)]
+fn hardware_info() -> Hardware {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new("nvidia-smi");
+    cmd.args(["--query-gpu=name,memory.used,memory.total,driver_version", "--format=csv,noheader,nounits"]);
+    cmd.creation_flags(0x0800_0000);
+    let Some(out) = cmd.output().ok().filter(|o| o.status.success()) else { return Hardware::default() };
+    nvidia_hardware(&String::from_utf8_lossy(&out.stdout)).unwrap_or_default()
+}
+
+#[cfg(windows)]
+fn nvidia_hardware(smi: &str) -> Option<Hardware> {
+    let parts: Vec<&str> = smi.lines().next()?.split(',').map(str::trim).collect();
+    let [name, used, total, driver] = parts[..] else { return None };
+    let (used, total) = (used.parse::<f32>().ok()?, total.parse::<f32>().ok()?);
+    Some(match hardware::nvidia_tier(total, driver) {
+        Ok(tier) => {
+            let gpu = Some(format!("{name} · {:.1} / {:.1} GB", used / 1024.0, total / 1024.0));
+            Hardware { tier, gpu, problem: None }
+        }
+        Err(why) => Hardware { tier: Tier::Cpu, gpu: None, problem: Some(format!("Found {name}, but {why}.")) },
     })
 }
 
-/// "NVIDIA GeForce RTX 4060 Laptop GPU · 4.3 / 8.0 GB" or None without an NVIDIA GPU.
-#[cfg(windows)]
-pub fn gpu_info() -> Option<String> {
-    let mut cmd = std::process::Command::new("nvidia-smi");
-    cmd.args(["--query-gpu=name,memory.used,memory.total", "--format=csv,noheader,nounits"]);
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nvidia_smi_output_becomes_a_tier_and_a_label() {
+        let hw = nvidia_hardware("NVIDIA GeForce RTX 4060 Laptop GPU, 4403, 8188, 621.40\r\n").unwrap();
+        assert_eq!(
+            (hw.tier, hw.gpu.as_deref()),
+            (Tier::Gpu, Some("NVIDIA GeForce RTX 4060 Laptop GPU · 4.3 / 8.0 GB"))
+        );
+        let hw = nvidia_hardware("NVIDIA GeForce MX150, 0, 2048, 551.61\n").unwrap();
+        assert_eq!((hw.tier, hw.gpu), (Tier::Cpu, None));
+        assert!(hw.problem.unwrap().contains("MX150"));
+        assert!(nvidia_hardware("").is_none());
+        assert!(nvidia_hardware("NVIDIA GeForce X, [N/A], [N/A], 551.61").is_none());
     }
-    let out = cmd.output().ok().filter(|o| o.status.success())?;
-    let line = String::from_utf8_lossy(&out.stdout).lines().next()?.to_string();
-    let parts: Vec<&str> = line.split(',').map(str::trim).collect();
-    let (name, used, total) = (parts.first()?, parts.get(1)?.parse::<f32>().ok()?, parts.get(2)?.parse::<f32>().ok()?);
-    Some(format!("{name} · {:.1} / {:.1} GB", used / 1024.0, total / 1024.0))
+
+    /// `C:\Users\José`: the user's name must not reach a server's command line.
+    #[test]
+    fn server_arguments_never_contain_the_users_folder() {
+        let p = Paths::new();
+        let s = Settings::default();
+        let home = p.root.display().to_string();
+        for side in [asr_sidecar(&p, &s, true), asr_sidecar(&p, &s, false), llm_sidecar(&p, &s, true, 4)] {
+            assert!(side.spec.args.iter().all(|a| !a.contains(&home)), "{:?}", side.spec.args);
+            let model = &side.spec.args[1];
+            assert_eq!(side.spec.exe.parent().unwrap().join(model).file_name(), p.models.join(model).file_name());
+        }
+    }
 }

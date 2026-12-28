@@ -27,6 +27,8 @@ pub struct Settings {
     pub theme: Theme,
     /// Set once the first-run wizard finished.
     pub onboarded: bool,
+    /// Setup has fitted the models to this computer once (`hardware::tune`).
+    pub tuned: bool,
 }
 
 impl Default for Settings {
@@ -72,6 +74,7 @@ impl Default for Settings {
             autostart: true,
             theme: Theme::System,
             onboarded: false,
+            tuned: false,
         }
     }
 }

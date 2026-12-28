@@ -9,7 +9,8 @@
 # To keep test dictations out of your own history and settings, start Voxora with LOCALAPPDATA set to
 # a folder whose Voxora\models and Voxora\runtime are junctions to the real ones.
 param([string]$Audio = "$PSScriptRoot\..\bench\audio", [string]$Out = "CABLE Input",
-  [ValidateSet("all", "short", "long", "window")][string]$Only = "all")
+  [ValidateSet("all", "short", "long", "window")][string]$Only = "all",
+  [int]$Wait = 8000)   # how long to wait for the text (ms): raise it on a PC without a GPU
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type @"
@@ -58,7 +59,7 @@ function Assert-Focus {
     $form.Close(); throw "Test window lost focus mid-test; recording cancelled, aborting."
   }
 }
-function WaitText([string]$before, [int]$ms = 8000) {
+function WaitText([string]$before, [int]$ms = $Wait) {
   $end = (Get-Date).AddMilliseconds($ms)
   while ((Get-Date) -lt $end) { [Windows.Forms.Application]::DoEvents(); if ($box.Text -ne $before) { Pump 300; return $box.Text }; Start-Sleep -Milliseconds 20 }
   return $box.Text
@@ -97,7 +98,7 @@ Focus-Box; $box.Text = ""
 [K]::Down($RALT); Pump 60; [K]::Up($RALT); Pump 300
 & $player "$Audio\jarg-01.wav" $Out | Out-Null
 Assert-Focus
-$got = WaitText "" 9000
+$got = WaitText "" ($Wait + 1000)
 Check "hands-free auto-stops on silence" ($got -match "FAISS") $got
 
 # 3. Escape cancels: nothing inserted.

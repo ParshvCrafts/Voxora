@@ -26,6 +26,9 @@ export default function Home({ go }: { go: (page: string) => void }) {
     if (!settings.onboarded) update((s) => (s.onboarded = true));
   }, [settings.onboarded, update]);
 
+  const speechDown = status.asr.startsWith("error");
+  const engineError = [status.asr, status.llm].find((s) => s.startsWith("error"))?.replace(/^error: /, "");
+
   const togglePause = () =>
     api
       .setPaused(!status.paused)
@@ -42,6 +45,25 @@ export default function Home({ go }: { go: (page: string) => void }) {
           </div>
           <button className="btn primary" onClick={() => api.requestPermission()}>
             Open System Settings
+          </button>
+        </div>
+      )}
+      {engineError && (
+        <div className="group pad" role="alert" style={{ display: "flex", gap: 20, alignItems: "center" }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>
+              {speechDown ? "Speech recognition did not start" : "The AI rewrite did not start"}
+            </div>
+            <div className="muted" style={{ overflowWrap: "anywhere" }}>
+              {speechDown ? "Dictation will not work until it does." : "Dictation still works, with the rule-based cleanup."}{" "}
+              Restart the engines. If that does not help, the logs say why. ({engineError})
+            </div>
+          </div>
+          <button className="btn" onClick={() => api.openFolder("logs")}>
+            Logs
+          </button>
+          <button className="btn primary" onClick={() => api.restartEngines()}>
+            Restart
           </button>
         </div>
       )}

@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_MENU};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetKeyboardLayoutList, HKL, VK_CONTROL, VK_ESCAPE, VK_MENU, VkKeyScanExW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, SetWindowsHookExW,
     TranslateMessage, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
@@ -77,6 +79,22 @@ pub const KEYS: &[(&str, u32)] = &[
 
 pub fn vk_for(name: &str) -> u32 {
     KEYS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| *v).unwrap_or(0xA5)
+}
+
+/// True if an installed keyboard layout uses Right Alt as AltGr, to type characters such as @ on a
+/// German keyboard or the euro sign on a British one.
+pub fn right_alt_types_characters() -> bool {
+    let mut layouts = [HKL::default(); 32];
+    let n = unsafe { GetKeyboardLayoutList(Some(&mut layouts)) }.max(0) as usize;
+    layouts[..n].iter().any(|&l| has_alt_gr(l))
+}
+
+fn has_alt_gr(layout: HKL) -> bool {
+    "@€{[]}\\|~#ąćęłńóśźż".encode_utf16().any(|c| {
+        let scan = unsafe { VkKeyScanExW(c, layout) };
+        // High byte: 2 = Ctrl, 4 = Alt; both together are AltGr. -1: not on this layout.
+        scan != -1 && (scan >> 8) & 6 == 6
+    })
 }
 
 fn letter_vk(c: char) -> u32 {
@@ -230,6 +248,27 @@ mod tests {
         assert_eq!(vk_for("capslock"), 0x14);
         assert_eq!(vk_for("nonsense"), 0xA5, "unknown names fall back to Right Alt");
         assert_eq!(letter_vk('m'), 0x4D);
+    }
+
+    /// Loads layouts Windows ships with, without switching to them.
+    #[test]
+    fn alt_gr_layouts_are_recognized() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{KLF_NOTELLSHELL, LoadKeyboardLayoutW, UnloadKeyboardLayout};
+        use windows::core::w;
+        let installed = {
+            let mut l = [HKL::default(); 32];
+            let n = unsafe { GetKeyboardLayoutList(Some(&mut l)) } as usize;
+            l[..n].to_vec()
+        };
+        for (id, want) in
+            [(w!("00000409"), false), (w!("00000407"), true), (w!("0000040C"), true), (w!("00000415"), true)]
+        {
+            let l = unsafe { LoadKeyboardLayoutW(id, KLF_NOTELLSHELL) }.unwrap();
+            assert_eq!(has_alt_gr(l), want, "{l:?}");
+            if !installed.contains(&l) {
+                let _ = unsafe { UnloadKeyboardLayout(l) };
+            }
+        }
     }
 
     use std::sync::Mutex;

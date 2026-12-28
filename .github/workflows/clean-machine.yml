@@ -1,0 +1,181 @@
+name: Clean machine
+# What a stranger gets: install the real installer on a computer that never had Voxora, without an
+# NVIDIA GPU, without the Visual C++ runtime and with a user folder that is not plain English, then
+# press the real buttons and dictate. Run it before every release.
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Also test this published release (a tag), to compare
+        default: ""
+  push:
+    branches: ["launch-hardening", "release/**"]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  BASELINE: ${{ inputs.release || (github.event_name == 'push' && 'v0.3.1') || '' }}
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: { version: 10 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm tauri build --bundles nsis
+      - uses: actions/upload-artifact@v4
+        with: { name: new-windows, path: "target/release/bundle/nsis/*.exe" }
+
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: { version: 10 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Restore whisper-server (built by CI)
+        uses: actions/cache/restore@v4
+        with:
+          path: src-tauri/binaries/whisper-server-aarch64-apple-darwin
+          key: whisper-server-b5907-macos-arm64-v1
+          fail-on-cache-miss: true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm tauri build --bundles app,dmg
+      - uses: actions/upload-artifact@v4
+        with: { name: new-macos, path: "target/release/bundle/dmg/*.dmg" }
+
+  tools-windows:
+    # Built before the C++ runtime is removed.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: { version: 10 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: pnpm install --frozen-lockfile && pnpm build
+      - run: cargo build -p voxora --example play_to_device
+        env: { RUSTFLAGS: "-C target-feature=+crt-static" }
+      - run: powershell -File scripts/gen-bench-audio.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tools
+          path: |
+            target/debug/examples/play_to_device.exe
+            bench/audio/corr-01.wav
+            bench/audio/jarg-01.wav
+            bench/audio/fast-02.wav
+            bench/audio/math-03.wav
+            bench/audio/silence-5s.wav
+
+  windows-new:
+    needs: [build-windows, tools-windows]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps: &windows
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: tools }
+      - name: Get the installer
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}", JOB: "${{ github.job }}" }
+        run: |
+          mkdir -p dl
+          if [ "$JOB" = windows-new ]; then gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n new-windows -D dl
+          else gh release download "$BASELINE" -R "$GITHUB_REPOSITORY" -p '*setup.exe' -D dl; fi
+          ls -la dl
+      - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
+      - name: Take away the Visual C++ runtime
+        shell: pwsh
+        run: |
+          foreach ($d in 'msvcp140','vcruntime140','vcruntime140_1','vcomp140') {
+            $f = "C:\Windows\System32\$d.dll"
+            if (Test-Path $f) { takeown /f $f | Out-Null; icacls $f /grant '*S-1-5-32-544:F' | Out-Null; Rename-Item $f "$d.gone" }
+            "$d.dll present: $(Test-Path $f); elsewhere on PATH: $(@(where.exe "$d.dll" 2>$null) -join ', ')"
+          }
+      - name: Install and start
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dl -Recurse -Filter *setup.exe)[0].FullName
+          Start-Process $setup '/S' -Wait
+          $exe = "$env:LOCALAPPDATA\Voxora\voxora.exe"
+          if (-not (Test-Path $exe)) { throw "not installed" }
+          $jose = "C:\Users\Jos$([char]0xE9) $([char]0x674E)"; New-Item -ItemType Directory -Force $jose | Out-Null
+          $env:VOXORA_TEST_INJECTED = '1'; $env:LOCALAPPDATA = $jose
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=19444'
+          $env:PATH = 'C:\Windows\System32;C:\Windows;C:\Windows\System32\WindowsPowerShell\v1.0'   # a user's PATH, not a developer's
+          $p = Start-Process $exe -PassThru; Start-Sleep 5
+          "running: $(-not $p.HasExited)"
+      - name: First run (setup page, download, engines)
+        shell: bash
+        run: node scripts/clean-pc.mjs shots "CABLE Output (VB-Audio Virtual Cable)"
+      - name: Dictate into a text box
+        shell: powershell
+        run: |
+          .\target\debug\examples\play_to_device.exe --list
+          Get-Process | ? { $_.MainWindowTitle } | select Name, MainWindowTitle | Format-Table
+          & .\scripts\e2e.ps1 -Only short -Wait 30000; exit $LASTEXITCODE
+      - name: Logs
+        if: always()
+        shell: pwsh
+        run: |
+          $d = (Get-ChildItem C:\Users -Directory | ? Name -like 'Jos*')[0].FullName + '\Voxora'
+          New-Item -ItemType Directory -Force shots | Out-Null
+          Copy-Item "$d\logs\*", "$d\settings.json" shots -ErrorAction SilentlyContinue
+          Get-ChildItem "$d\runtime" -Recurse -Filter *140*.dll | % FullName
+          Get-Content "$d\logs\voxora*.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "result-${{ github.job }}", path: shots }
+
+  windows-published:
+    if: github.event_name == 'push' || inputs.release != ''
+    needs: tools-windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps: *windows
+
+  macos-new:
+    needs: build-macos
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps: &macos
+      - uses: actions/checkout@v4
+      - name: Get the app
+        env: { GH_TOKEN: "${{ github.token }}", JOB: "${{ github.job }}" }
+        run: |
+          mkdir dl
+          if [ "$JOB" = macos-new ]; then gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n new-macos -D dl
+          else gh release download "$BASELINE" -R "$GITHUB_REPOSITORY" -p '*.dmg' -D dl; fi
+          hdiutil attach -nobrowse -mountpoint /tmp/vox dl/*.dmg
+          cp -R /tmp/vox/Voxora.app /Applications/
+          codesign --verify --deep --strict --verbose=2 /Applications/Voxora.app
+          codesign -d --entitlements - /Applications/Voxora.app
+      - name: Virtual microphone
+        run: brew install --quiet blackhole-2ch switchaudio-osx && (sudo killall coreaudiod || true) && sleep 3
+      - name: Dictate into TextEdit
+        run: bash scripts/clean-mac.sh /Applications/Voxora.app shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "result-${{ github.job }}", path: shots }
+
+  macos-published:
+    if: github.event_name == 'push' || inputs.release != ''
+    runs-on: macos-15
+    timeout-minutes: 30
+    continue-on-error: true
+    steps: *macos

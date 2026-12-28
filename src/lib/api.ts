@@ -37,6 +37,7 @@ export interface Settings {
   autostart: boolean;
   theme: "system" | "light" | "dark";
   onboarded: boolean;
+  tuned: boolean;
 }
 
 export interface Dictation {
@@ -66,6 +67,8 @@ export interface Status {
   missing: string[];
   paused: boolean;
   gpu: string | null;
+  /** There is an NVIDIA GPU, but it cannot be used, and why. */
+  gpu_problem?: string | null;
   permission?: string | null;
   /** Setup is downloading or unpacking right now. */
   installing: boolean;
