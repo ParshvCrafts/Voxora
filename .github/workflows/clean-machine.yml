@@ -20,7 +20,7 @@ permissions:
   actions: read
 
 env:
-  BASELINE: ${{ inputs.release || (github.event_name == 'push' && 'v0.3.1') || '' }}
+  BASELINE: ${{ inputs.release }}
 
 jobs:
   build-windows:
@@ -154,7 +154,7 @@ jobs:
         with: { name: "result-${{ github.job }}", path: shots }
 
   windows-published:
-    if: github.event_name == 'push' || inputs.release != ''
+    if: inputs.release
     needs: tools-windows
     runs-on: windows-latest
     timeout-minutes: 30
@@ -186,7 +186,7 @@ jobs:
         with: { name: "result-${{ github.job }}", path: shots }
 
   macos-published:
-    if: github.event_name == 'push' || inputs.release != ''
+    if: inputs.release
     runs-on: macos-15
     timeout-minutes: 30
     continue-on-error: true

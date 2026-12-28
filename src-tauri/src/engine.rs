@@ -411,7 +411,13 @@ impl Engine {
             Msg::Audio(audio::Event::DeadMic) => {
                 tracing::warn!("the mic delivers only silence");
                 self.dead_mic.store(true, Ordering::SeqCst);
-                self.overlay("warning", Some("No sound from the mic. Is it muted?".into()), false);
+                // macOS delivers silence when the user did not allow the microphone.
+                let hint = if cfg!(target_os = "macos") {
+                    "No sound. Allow the mic in System Settings."
+                } else {
+                    "No sound from the mic. Is it muted?"
+                };
+                self.overlay("warning", Some(hint.into()), false);
                 return;
             }
             Msg::Audio(audio::Event::StreamError(e)) => {

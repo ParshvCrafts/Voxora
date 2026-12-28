@@ -20,6 +20,13 @@ const VOICE_THRESHOLD: f32 = 0.5;
 /// fell behind would copy up to ten minutes of audio each time.
 const PEEK_MAX: usize = 30 * RATE as usize;
 
+/// macOS holds the microphone back until the user answers its question.
+const SLOW_START: &str = if cfg!(target_os = "macos") {
+    "Allow the microphone, then press the key again."
+} else {
+    "The microphone did not start. Try again."
+};
+
 /// Live events from the capture thread.
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -106,7 +113,7 @@ impl Audio {
     pub fn start(&self, device: Option<String>, silence_ms: u32) -> Result<(), String> {
         let (reply, rx) = mpsc::channel();
         self.tx.send(Cmd::Start { device, silence_ms, reply }).map_err(|e| e.to_string())?;
-        rx.recv_timeout(Duration::from_secs(3)).map_err(|_| "microphone did not start in 3 s".to_string())?
+        rx.recv_timeout(Duration::from_secs(3)).map_err(|_| SLOW_START.to_string())?
     }
 
     pub fn stop(&self) -> Option<Recording> {
@@ -136,8 +143,11 @@ fn audio_thread(rx: mpsc::Receiver<Cmd>, on_event: impl Fn(Event) + Send + Sync 
                 active = None;
                 match open_stream(device.as_deref(), silence_ms, on_event.clone()) {
                     Ok((stream, shared)) => {
-                        active = Some((stream, shared, Instant::now()));
-                        let _ = reply.send(Ok(()));
+                        // Nobody is waiting any more (macOS asked for permission, or a slow device):
+                        // close the microphone again instead of leaving it open.
+                        if reply.send(Ok(())).is_ok() {
+                            active = Some((stream, shared, Instant::now()));
+                        }
                     }
                     Err(e) => {
                         let _ = reply.send(Err(e));
