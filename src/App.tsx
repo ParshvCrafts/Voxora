@@ -31,7 +31,8 @@ type PageId = (typeof PAGES)[number]["id"];
 
 export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [status, setStatus] = useState<Status>({ asr: "starting", llm: "starting", missing: [], paused: false, gpu: null, installing: false });
+  // Null until the engine answers: showing Home first would mark a fresh install as set up.
+  const [status, setStatus] = useState<Status | null>(null);
   const [page, setPage] = useState<PageId>("home");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<{ msg: string; error: boolean } | null>(null);
@@ -43,7 +44,7 @@ export default function App() {
 
   const reload = useCallback(() => {
     api.getSettings().then(setSettings).catch((e) => setLoadError(String(e)));
-    api.getStatus().then(setStatus).catch(() => {});
+    api.getStatus().then(setStatus).catch((e) => setLoadError(String(e)));
   }, []);
 
   useEffect(() => {
@@ -54,10 +55,10 @@ export default function App() {
 
   // macOS: the user grants Accessibility in System Settings; notice it without a restart.
   useEffect(() => {
-    if (!status.permission) return;
+    if (!status?.permission) return;
     const t = setInterval(() => api.getStatus().then(setStatus).catch(() => {}), 2000);
     return () => clearInterval(t);
-  }, [status.permission]);
+  }, [status?.permission]);
 
   useEffect(() => {
     const t = settings?.theme ?? "system";
@@ -65,7 +66,7 @@ export default function App() {
     else document.documentElement.setAttribute("data-theme", t);
   }, [settings?.theme]);
 
-  const needsSetup = status.missing.length > 0;
+  const needsSetup = !!status?.missing.length;
   // After the first setup, a missing model means the user just picked another one. Offer the
   // download on Home, and keep the other pages open so they can change their mind.
   useEffect(() => {
@@ -86,10 +87,10 @@ export default function App() {
     [settings, toast],
   );
 
-  if (!settings)
+  if (!settings || !status)
     return loadError ? (
       <div className="empty" role="alert">
-        Voxora could not load its settings. {loadError}
+        Voxora could not start. {loadError}
       </div>
     ) : null;
 

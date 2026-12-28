@@ -29,7 +29,8 @@ const js = async (expression) => {
 const shot = async (name) => writeFileSync(join(shots, `${name}.png`), Buffer.from((await send("Page.captureScreenshot")).data, "base64"));
 const call = (cmd, args = {}) => js(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`);
 
-await until("setup page", () => js(`!!document.querySelector(".btn.primary.lg")`), 30000);
+await until("setup page", () => js(`!!document.querySelector(".btn.primary.lg")`), 60000);
+console.log("shown before setup is done: onboarded =", (await call("get_settings")).onboarded);
 await sleep(1500);
 await shot("1-setup");
 console.log(await js("document.querySelector('.main').innerText"));

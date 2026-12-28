@@ -210,8 +210,6 @@ impl Engine {
                 }
                 s
             }
-            // Set up by an older version: the models in use are the user's choice now.
-            settings::LoadOutcome::Loaded(s) if s.onboarded => Settings { tuned: true, ..s },
             settings::LoadOutcome::Recovered { settings, backup, error } => {
                 tracing::error!("settings unreadable ({error}); moved to {}", backup.display());
                 settings
@@ -270,6 +268,14 @@ impl Engine {
             app,
             tx,
         });
+        // Files from older versions have no `tuned`, and say `onboarded` before setup was done. What
+        // is on disk tells: a finished setup means the models in use are the user's choice now.
+        let done = engine.missing_assets().is_empty();
+        let mut s = engine.settings.write().unwrap();
+        if !s.tuned {
+            (s.tuned, s.onboarded) = (done, s.onboarded && done);
+        }
+        drop(s);
         (engine, rx)
     }
 
