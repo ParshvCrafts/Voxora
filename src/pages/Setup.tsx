@@ -53,7 +53,7 @@ export default function Setup({ onDone }: { onDone: () => void }) {
   return (
     <div className="page" style={{ maxWidth: 600, paddingTop: 24 }}>
       <div style={{ textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", gap: 18 }}>
-        <img src={logo} alt="" width={88} height={88} style={{ filter: "drop-shadow(0 4px 12px rgba(0,0,0,0.12))" }} />
+        <img src={logo} alt="" width={72} height={72} style={{ filter: "drop-shadow(0 4px 12px rgba(0,0,0,0.12))" }} />
         <h1 style={{ fontSize: 30, fontWeight: 700, letterSpacing: "-0.025em", margin: 0 }}>
           {settings.onboarded ? "One more download" : "Welcome to Voxora"}
         </h1>
@@ -64,25 +64,13 @@ export default function Setup({ onDone }: { onDone: () => void }) {
         </p>
       </div>
 
-      <Section>
-        <Item name="Works offline" help="After this download, nothing you say ever leaves your computer.">
-          <WifiOff size={20} className="muted" />
-        </Item>
-        <Item name="Verified files" help="Every file is pinned to an exact version and checked with SHA-256.">
-          <ShieldCheck size={20} className="muted" />
-        </Item>
-        <Item name={gpu ?? "CPU mode"} help={gpu ? "Speech and rewriting run on your GPU." : `${status.gpu_problem ?? "No NVIDIA GPU found."} Smaller models keep it quick.`}>
-          <Cpu size={20} className="muted" />
-        </Item>
-      </Section>
-
       {settings.llm.managed && (
         <Section>
           <Item
             name={`AI rewrite${rewriteBytes > 0 ? `, ${gb(rewriteBytes)} GB` : ""}`}
             help="Cleans up fillers and punctuation with a local language model. Speech-to-text works without it."
           >
-            <span style={busy ? { opacity: 0.4, pointerEvents: "none" } : undefined}>
+            <span style={{ display: "inline-flex", ...(busy && { opacity: 0.4, pointerEvents: "none" }) }}>
               <Toggle label="AI rewrite" checked={settings.llm.enabled} onChange={(v) => update((x) => (x.llm.enabled = v))} />
             </span>
           </Item>
@@ -131,6 +119,18 @@ export default function Setup({ onDone }: { onDone: () => void }) {
           {busy ? "Downloading" : error ? "Retry" : "Download and start"}
         </button>
       </div>
+
+      <Section>
+        <Item name="Works offline" help="After this download, nothing you say ever leaves your computer.">
+          <WifiOff size={20} className="muted" />
+        </Item>
+        <Item name="Verified files" help="Every file is pinned to an exact version and checked with SHA-256.">
+          <ShieldCheck size={20} className="muted" />
+        </Item>
+        <Item name={gpu ?? "CPU mode"} help={gpu ? "Speech and rewriting run on your GPU." : `${status.gpu_problem ?? "No NVIDIA GPU found."} Smaller models keep it quick.`}>
+          <Cpu size={20} className="muted" />
+        </Item>
+      </Section>
     </div>
   );
 }

@@ -17,6 +17,8 @@ to help with one? Comment on its issue, or open one if it has none yet.
 
 - **Linux (X11 first, then Wayland).** The engine is portable; the four OS modules (`hotkey`,
   `inject`, `target`, `winutil`) need Linux versions.
+- **AMD and Intel GPUs.** Today they fall back to the processor. llama.cpp publishes Vulkan builds;
+  whisper.cpp does not, so its server would have to be built in CI, as for macOS.
 - **More languages.** Whisper large-v3-turbo is multilingual; the rules and the rewrite prompts
   are English-only today.
 - **Opt-in update check.** One request to GitHub's releases API, off by default, so Voxora stays
@@ -30,12 +32,8 @@ to help with one? Comment on its issue, or open one if it has none yet.
 
 Small, well-scoped, mostly in `crates/voxora-core` (pure Rust, testable without a GPU):
 
-- **AltGr layouts:** detect keyboard layouts where Right Alt is AltGr and suggest another
-  dictation key on first run (Windows `src-tauri/src/hotkey.rs`, UI in `src/pages/Settings.tsx`).
 - **Settings file validation on load:** a hand-edited `settings.json` with an out-of-range value
   should fall back for that field only, not fail later (`crates/voxora-core/src/settings.rs`).
-- **Keep server logs across restarts:** `sidecar.rs` truncates the server log on every start,
-  which erases the reason for a crash. Rotate it instead.
 - **Quieter HUD between back-to-back dictations:** a notice from an earlier dictation ("No
   speech detected") can briefly replace the pill of the one being recorded (`engine.rs`,
   `process`).

@@ -43,6 +43,7 @@ flowchart LR
 | HUD | `WS_EX_NOACTIVATE`, click-through | `orderFrontRegardless`, ignores mouse, all Spaces |
 | Child servers | Kill-on-close job object | PID file, orphans stopped on next launch |
 | whisper-server | Official CUDA/CPU zip, downloaded | Built from source in CI, bundled in `Voxora.app` |
+| Visual C++ runtime for the servers | Shipped with Voxora, copied next to each server | Not needed |
 | Permissions | None | Accessibility (key + paste), Microphone |
 
 ## Lifecycle (src-tauri/src/engine.rs)
@@ -74,6 +75,8 @@ flowchart LR
 | Failure | Behaviour |
 |---|---|
 | LLM timeout, crash, bad JSON, guard violation | The affected pieces stay as Stage 1 text, the rest is rewritten; llama-server is restarted if unhealthy |
+| No usable NVIDIA GPU (none, under 3.5 GB, or a driver older than 527.41) | CPU builds and small models, chosen once at first setup (`hardware.rs`, D29) |
+| Port taken by another program | A free port is used instead |
 | GPU out of memory at start | Relaunch the server on CPU (`-ng` / `-ngl 0`) |
 | whisper-server error mid-dictation | Restart once and retry; else keep audio for tray → Retry |
 | Live words: slow, failed or timed out request | Slower pace or retry with backoff (0.5 to 4 s); a dead whisper-server is restarted during the dictation |

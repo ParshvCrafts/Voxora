@@ -27,7 +27,7 @@ export default function Home({ go }: { go: (page: string) => void }) {
   }, [settings.onboarded, update]);
 
   const speechDown = status.asr.startsWith("error");
-  const engineError = [status.asr, status.llm].find((s) => s.startsWith("error"))?.replace(/^error: /, "");
+  const engineError = [status.asr, status.llm].find((s) => s.startsWith("error"))?.replace(/^error: | Log tail:$/g, "");
 
   const togglePause = () =>
     api

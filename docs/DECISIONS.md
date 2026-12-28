@@ -300,3 +300,25 @@ guess) and `scripts/e2e-live.mjs` (real app: 87 s of speech, 258 words, position
 on every frame, engine killed halfway, silent mic, X, next dictation).
 **Trade-off:** a word locked wrong stays wrong on the card. The pasted text is not affected: it still
 comes from the full recording.
+
+## D29: Voxora must work on a stranger's computer, and CI proves it (2026-12-28)
+Until now it had run on one laptop. Installed like a stranger would, v0.3.1 failed:
+- **Clean Windows:** whisper-server and llama-server need the Visual C++ runtime. Without it they
+  never start. Now the four DLLs ship in the installer and are copied next to each server.
+- **User names such as `José`:** whisper.cpp for Windows reads its arguments in the old code page, so
+  it could not open the model. Model paths are now relative to the server's folder.
+- **No NVIDIA GPU:** large-v3-turbo on a CPU took 7 to 14 s per dictation, and 7 of 17 rewrites hit
+  the 2.5 s limit. First setup now picks Whisper small (English) and an 8 s limit; 4 GB cards get the
+  2B rewrite model. Numbers: BENCHMARKS.md, "Without a GPU".
+- **Every Mac:** the app is signed with the hardened runtime but lacked the microphone entitlement,
+  so macOS refused the microphone without asking.
+- **AltGr keyboards:** the default key took away @ and the euro sign. New installs use Right Ctrl there.
+Also: a free port when ours is taken, downloads that survive a connection that keeps breaking, server
+logs capped at 16 MB, and an engine that did not start is now explained on Home.
+**Proof:** `.github/workflows/clean-machine.yml` installs the real installer on a machine without the
+C++ runtime or a GPU, under the user folder `José 李`, clicks through setup and dictates; on macOS it
+dictates into TextEdit through a virtual microphone. Run it before every release.
+**Rejected:** running Microsoft's runtime installer (needs an administrator); one multilingual small
+model for everyone (9.2% word errors against 5.3%); Whisper base (0.6 s, but 9.8%); Vulkan builds for
+AMD and Intel GPUs (whisper.cpp publishes none; on the roadmap).
+**Trade-off:** choices are made once. Someone who adds a GPU later is told how to redo setup.

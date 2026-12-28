@@ -13,5 +13,5 @@ Security** and click **Open Anyway**. After an update, turn Voxora off and on ag
 **Check a download:** compare `certutil -hashfile <file> SHA256` (Windows) or
 `shasum -a 256 <file>` (macOS) with `SHA256SUMS.txt`.
 
-First launch downloads the speech and rewrite models (about 4.7 GB with an NVIDIA GPU, 2.2 GB
+First launch downloads the speech and rewrite models (about 4.7 GB with an NVIDIA GPU, 1.6 GB
 without, 3.6 GB on a Mac). Full guide: [README](https://github.com/ParshvCrafts/Voxora#install).

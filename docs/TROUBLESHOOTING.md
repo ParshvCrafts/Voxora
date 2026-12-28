@@ -11,7 +11,10 @@ Settings → General → **Logs** opens the folder. Set `VOXORA_LOG=debug` for m
 | "No speech detected" | Voice activity detection heard less than 0.2 s of speech. | Speak after the pill appears; check the mic in Settings → Microphone. |
 | Speech / Rewrite status shows `error` | A server failed to start (often GPU memory used by a game or training job). | Voxora retries on CPU automatically. Free VRAM, then tray → **Restart engines**. |
 | First dictation after boot is slow | Models load into VRAM (~5–15 s) after login. | Wait for "ready" in the tray menu's status line or on the Home page. |
-| Right Alt types special characters (AltGr layouts) | On some keyboard layouts Right Alt is AltGr. | Settings → Keyboard → choose another key (e.g. Right Ctrl, F13). |
+| Right Alt no longer types @, { or € | On many keyboard layouts Right Alt is AltGr. New installs notice and use Right Ctrl; a layout added later is not noticed. | Settings → Keyboard → choose another key (e.g. Right Ctrl, F13). |
+| Dictation takes several seconds | Without an NVIDIA GPU everything runs on the processor. | Settings → Speech and rewriting: pick **Whisper small**, and turn off **AI rewrite** if you can do without it. |
+| Home says speech recognition did not start | The reason is in brackets, and in `whisper-server.log`. | Click **Restart**. If it stays, attach the log to a [bug report](https://github.com/ParshvCrafts/Voxora/issues). Logs never contain your words. |
+| Windows blocks the installer with no "Run anyway" | Smart App Control (on some new Windows 11 PCs) blocks every unsigned app. | There is no exception for one app. Voxora cannot run while Smart App Control is on. |
 | Ctrl+Alt+V conflicts with Word/Excel Paste Special | Same shortcut. | Settings → Keyboard → change **Paste last dictation**. |
 | The cleaned-up text changed or dropped something | The AI edit is checked, but no check is perfect. | Press **Ctrl+Alt+R** to paste your exact words, or open **History**, choose **Exact words** and click Copy. |
 | Ctrl+Alt+R is used by another app | Same shortcut. | Settings → Keyboard → change **Paste exact words**. |

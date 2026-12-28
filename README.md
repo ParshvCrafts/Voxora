@@ -124,14 +124,18 @@ how to reproduce them: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 1. Download `Voxora_x.y.z_x64-setup.exe` from [Releases](https://github.com/ParshvCrafts/Voxora/releases) and run it.
    SmartScreen may warn because the installer is unsigned: click **More info**, then **Run anyway**.
 2. On first launch the setup page shows exactly what this PC needs (about 4.7 GB with an NVIDIA
-   GPU, 2.2 GB without one) and lets you skip the AI rewrite. Click **Download and start**.
+   GPU, 1.6 GB without one) and lets you skip the AI rewrite. Click **Download and start**.
    Voxora fetches pinned, SHA-256-verified builds of whisper.cpp, llama.cpp and the models,
    and checks first that the drive has room for them.
 3. Click into any text field, hold **Right Alt**, speak, let go.
 
-An NVIDIA GPU with about 5 GB free VRAM is recommended. Without one, Voxora uses CPU builds and a
-smaller rewrite model, and you can skip the AI rewrite for instant rule-based cleanup (on the
-setup page, or later in Settings).
+Setup picks models that fit the computer: an NVIDIA GPU with 6 GB or more runs the large ones, a
+4 GB card gets a smaller rewrite model, and any other PC runs on its processor with small speech and
+rewrite models. That is slower ([how much](docs/BENCHMARKS.md#without-a-gpu)). You can change the
+models, or skip the AI rewrite for rule-based cleanup only, on the setup page or in Settings.
+
+On keyboards where Right Alt types characters (German, French, Polish, British and others), the
+dictation key starts out as **Right Ctrl**. The Home page always shows the current key.
 
 The `.msi` on the release page is the same app as a Windows Installer package, for managed
 installs. To check a download, compare `certutil -hashfile <file> SHA256` with
@@ -148,7 +152,7 @@ Settings. Closing the window keeps it running in the tray; **Settings > Quit Vox
 3. Voxora lives in the menu bar. The Home page shows **One permission to go**: click
    **Open System Settings** and turn Voxora on under **Accessibility**. That single permission
    lets it hear the dictation key and press Command+V for you. Allow the microphone when asked.
-4. Click **Download and start** (about 3.6 GB), then hold **Right Option**, speak, let go.
+4. Click **Download and start** (about 3.6 GB, or 2.2 GB on a Mac with 8 GB of memory), then hold **Right Option**, speak, let go.
 
 ### Shortcuts
 
