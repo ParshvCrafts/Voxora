@@ -177,7 +177,7 @@ jobs:
           $app = "$env:LOCALAPPDATA\Voxora\voxora.exe"
           $env:LOCALAPPDATA = 'C:\lostgpu'; $env:PATH = "C:\lostgpu;$env:PATH"
           # Settings > Accessibility > Text size 150%: the browser inside the pill enlarges its content.
-          New-Item 'HKCU:\SOFTWARE\Microsoft\Accessibility' -Force | Set-ItemProperty -Name TextScaleFactor -Value 150 -Type DWord
+          reg add HKCU\SOFTWARE\Microsoft\Accessibility /v TextScaleFactor /t REG_DWORD /d 150 /f
           Start-Process $app '--minimized'; Start-Sleep 12
           & .\scripts\e2e.ps1 -Only lostgpu -Wait 20000 -Out "Speakers (VB-Audio"; $failed = $LASTEXITCODE
           node scripts/pill-size.mjs; $failed += $LASTEXITCODE
