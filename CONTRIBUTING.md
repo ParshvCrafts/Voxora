@@ -7,7 +7,7 @@ bar for changes is "does it still work offline, privately, and fast?"
 ## Ways to help that matter most right now
 
 1. **Try it on a real Mac** and [report what happened](https://github.com/ParshvCrafts/Voxora/issues/new?template=mac_report.yml).
-   The macOS build is compiled and smoke-tested in CI, but nobody has used it by hand yet.
+   Automated tests dictate on a Mac in CI, but nobody has used it by hand yet.
 2. **Report a dictation that came out wrong.** Use the bug template, paste the raw and final
    text from History, and say which app and mode. These become benchmark cases.
 3. **Pick a [good first issue](https://github.com/ParshvCrafts/Voxora/labels/good%20first%20issue).**

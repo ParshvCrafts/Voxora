@@ -5,8 +5,8 @@ to help with one? Comment on its issue, or open one if it has none yet.
 
 ## Now
 
-- **Verify the macOS beta on real Macs.** Hold-to-talk, the HUD, paste and clipboard restore
-  have only run in CI. Reports via the "macOS test report" issue template.
+- **Verify the macOS beta on real Macs.** Dictation works on CI Macs with a virtual
+  microphone; speed, real microphones and more apps still need a person. Reports via the "macOS test report" issue template.
 - **Real-voice benchmarks.** Today's numbers use synthesized voices. A small, consented set of
   real recordings (accents, laptop mics, background noise) would make the accuracy numbers mean
   more.

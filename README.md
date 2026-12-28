@@ -204,6 +204,13 @@ Verified:
   cable (push-to-talk, hands-free auto-stop, Esc cancel, silence rejection, self-correction,
   spoken math, clipboard restore, an 87-second dictation, the exact-words shortcut, dictating into Voxora's own window, Alt not left stuck),
   13/13 passing for v0.3.0. A force-killed Voxora leaves no inference server running.
+- A stranger's Windows PC, on a fresh GitHub machine without an NVIDIA GPU, without the Visual C++
+  runtime and with a user folder named `José 李` ([workflow](.github/workflows/clean-machine.yml)):
+  install the release, click through setup, download the models, cut off the internet, restart
+  Voxora and dictate.
+- macOS, dictating for real on GitHub's Apple silicon machines: hold Right Option, speech goes into a
+  virtual microphone, and the text lands in TextEdit, including a self-correction. Those machines
+  have no usable GPU, so the engines ran on the processor there.
 - macOS, on GitHub's Apple silicon runners for every push: clippy and tests on the macOS code,
   `.app` and `.dmg` bundling, the bundled whisper-server transcribing a spoken sentence
   correctly (with the tiny English model, to keep CI fast), the pinned llama.cpp runtime passing
@@ -211,14 +218,14 @@ Verified:
   listener (the runner grants Accessibility).
 
 Not yet verified:
-- **macOS on a real Mac.** No Mac was available while building this. Holding the key, the HUD,
-  pasting and clipboard restore follow Apple's documented APIs, but nobody has used them by hand
-  yet. If you try it, please [open an issue](https://github.com/ParshvCrafts/Voxora/issues)
-  with what worked.
+- **macOS by hand on a real Mac.** No Mac was available while building this, so speed on a Mac's
+  GPU, real microphones and pasting into apps other than TextEdit are untested. If you try it, please
+  [open an issue](https://github.com/ParshvCrafts/Voxora/issues) with what worked.
 - Elevated (admin) windows on Windows are handled by design and code review, not by an
   automated test.
 - Benchmarks use synthesized voices, which are cleaner and stranger than a real microphone.
-- Tested on one Windows machine; AMD and Intel GPUs fall back to CPU builds.
+- One NVIDIA GPU (RTX 4060) was tested. AMD and Intel GPUs are not used; those PCs run on the
+  processor.
 
 ## Project layout
 
