@@ -32,6 +32,8 @@ pub struct Replacement {
 pub struct DictMatcher {
     ac: Option<AhoCorasick>,
     targets: Vec<String>,
+    /// Long single words, in lower case and as the user writes them.
+    long: Vec<(Vec<char>, String)>,
 }
 
 impl DictMatcher {
@@ -61,7 +63,28 @@ impl DictMatcher {
                 .build(&patterns)
                 .expect("dictionary patterns are plain literals")
         });
-        Self { ac, targets }
+        let long = dict.terms.iter().map(|t| t.trim()).filter(|t| t.chars().all(char::is_alphanumeric));
+        let long = long.map(|t| (lower(t), t.to_string())).filter(|(l, _)| l.len() >= LONG_WORD).collect();
+        Self { ac, targets, long }
+    }
+
+    /// "heterosidasticity" → "heteroscedasticity": a long word of the dictionary with a few wrong letters.
+    /// Short words are left alone, a letter makes too many others of them ("panda", "pandas").
+    fn fix_long_words(&self, text: &str) -> String {
+        if self.long.is_empty() {
+            return text.to_string();
+        }
+        WORD.replace_all(text, |c: &regex::Captures| {
+            let heard = lower(&c[0]);
+            let near = |(term, _): &&(Vec<char>, String)| {
+                // The same word with another ending ("transformers") was heard correctly.
+                let ending =
+                    term.iter().zip(&heard).take_while(|(a, b)| a == b).count() + 3 >= term.len().min(heard.len());
+                term[0] == heard[0] && !ending && distance(term, &heard) <= term.len() / 6
+            };
+            self.long.iter().find(near).map_or_else(|| c[0].to_string(), |(_, t)| t.clone())
+        })
+        .into_owned()
     }
 
     /// Replace whole-word, case-insensitive matches.
@@ -83,6 +106,27 @@ impl DictMatcher {
         out.push_str(&text[last..]);
         out
     }
+}
+
+const LONG_WORD: usize = 10;
+static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\p{Alphabetic}{9,}\b").unwrap());
+
+fn lower(s: &str) -> Vec<char> {
+    s.to_lowercase().chars().collect()
+}
+
+/// Letters to change, add or drop to turn one word into the other.
+fn distance(a: &[char], b: &[char]) -> usize {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut diagonal = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.iter().enumerate() {
+            let changed = diagonal + usize::from(x != y);
+            let best = changed.min(row[j] + 1).min(row[j + 1] + 1);
+            diagonal = std::mem::replace(&mut row[j + 1], best);
+        }
+    }
+    row[b.len()]
 }
 
 /// "LangGraph" → "Lang Graph", "FastAPI" → "Fast API", "NumPy" → "Num Py", "BM25" → "BM25".
@@ -115,13 +159,13 @@ static FILLERS: LazyLock<Regex> = LazyLock::new(|| {
     // Fillers with their trailing comma/space; "er"/"ah" only as whole words.
     Regex::new(r"(?i)\b(?:u+m+|u+h+m*|e+r+m+|e+r|a+h+|h+m+|m+h+m+)\b[,.]?\s*").unwrap()
 });
-/// "4.30 p.m.", as the smaller Whisper models write a time.
+/// "4.30 p.m.", as the smaller Whisper models write a time, or "4 30 p.m.", as Parakeet does.
 static DOTTED_TIME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(^|[^\w$€£.])(1[0-2]|[1-9])\.([0-5]\d)(\s?[ap]\.?m\b)").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)(^|[^\w$€£.])(1[0-2]|[1-9])[. ]([0-5]\d)(\s?[ap]\.?m\b)").unwrap());
 /// The first half of "4.30 to 5:30 p.m.".
 static DOTTED_RANGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(^|[^\w$€£.])(1[0-2]|[1-9])\.([0-5]\d)((?:\s?[-–]\s?|\s(?:to|and|until|till)\s)\d\d?:\d\d\s?[ap]\.?m\b)",
+        r"(?i)(^|[^\w$€£.])(1[0-2]|[1-9])[. ]([0-5]\d)((?:\s?[-–]\s?|\s(?:to|and|until|till)\s)\d\d?:\d\d\s?[ap]\.?m\b)",
     )
     .unwrap()
 });
@@ -136,7 +180,7 @@ static MULTI_SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]{2,}").
 static NEW_PARAGRAPH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[,.]?\s*\bnew paragraph\b[,.]?\s*").unwrap());
 static NEW_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[,.]?\s*\bnew line\b[,.]?\s*").unwrap());
 static CASE_CMD: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(snake|camel|pascal|kebab|constant|screaming snake) case ((?:[A-Za-z0-9]+[ ]?){1,6})").unwrap()
+    Regex::new(r"(?i)\b(snake|camel|pascal|kebab|constant|screaming snake) ?case ((?:[A-Za-z0-9]+[ ]?){1,6})").unwrap()
 });
 
 /// Words that end an identifier phrase: "camel case user id and save" → `userId and save`.
@@ -191,6 +235,7 @@ pub fn normalize(raw: &str, dict: &DictMatcher, opts: NormalizeOptions) -> Strin
     if opts.mode == Mode::Verbatim {
         return tidy(&s);
     }
+    s = dict.fix_long_words(&s);
     s = FILLERS.replace_all(&s, "").into_owned();
     s = DOTTED_TIME.replace_all(&s, "$1$2:$3$4").into_owned();
     s = DOTTED_RANGE.replace_all(&s, "$1$2:$3$4").into_owned();
@@ -645,6 +690,40 @@ mod tests {
     fn keeps_real_words_that_look_like_fillers() {
         let s = "The error is in the umbrella module, ah no, the hummus parser.";
         assert_eq!(run(Mode::Clean, s), "The error is in the umbrella module, no, the hummus parser.");
+    }
+
+    /// As Parakeet writes them: it says what it hears, without Whisper's punctuation.
+    #[test]
+    fn times_and_names_without_punctuation_are_understood() {
+        assert_eq!(run(Mode::Clean, "Make it Wednesday at 4 30 pm."), "Make it Wednesday at 4:30 pm.");
+        assert_eq!(run(Mode::Clean, "I am free from 4 30 to 5 30 p.m."), "I am free from 4:30 to 5:30 p.m.");
+        for same in ["We sold 14 30 PM badges.", "It took 4 75 p.m. shifts.", "Rooms 4 30 and 5 are free."] {
+            assert_eq!(run(Mode::Clean, same), same);
+        }
+        assert_eq!(
+            run(Mode::Technical, "Add a parameter called SnakeCase Max Retries with a default of 3."),
+            "Add a parameter called max_retries with a default of 3."
+        );
+    }
+
+    #[test]
+    fn a_long_dictionary_word_is_recognized_with_wrong_letters() {
+        let terms = ["heteroscedasticity", "transformer", "Kubernetes", "pandas", "Postgres"];
+        let dict = DictMatcher::new(&Dictionary { terms: terms.map(String::from).to_vec(), replacements: vec![] });
+        let run = |s: &str| {
+            normalize(s, &dict, NormalizeOptions { mode: Mode::Clean, spoken_commands: true, terminal_period: true })
+        };
+        assert_eq!(run("The heterosidasticity in the residuals."), "The heteroscedasticity in the residuals.");
+        assert_eq!(run("Heterosodasticity, again."), "Heteroscedasticity, again.");
+        assert_eq!(run("Deploy it to Cubernetes and kubornetes."), "Deploy it to Cubernetes and Kubernetes.");
+        for same in [
+            "Two transformers and a panda.",
+            "Better postures.",
+            "The homoscedasticity assumption.",
+            "It transforms data.",
+        ] {
+            assert_eq!(run(same), same);
+        }
     }
 
     #[test]

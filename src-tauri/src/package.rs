@@ -185,13 +185,20 @@ mod win {
         ended
     }
 
+    /// Also true if it is gone already: the Parakeet engine is a second voxora.exe that ends with the first.
     /// Ending it is safe: every dictation is on disk the moment it was recognized, and its engines
     /// end with it (`winutil::adopt_child`).
     fn end(pid: u32) -> bool {
         unsafe {
-            let Ok(p) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) else { return false };
-            let p = Handle(p);
-            TerminateProcess(p.0, 0).is_ok() && WaitForSingleObject(p.0, 10_000).0 == 0
+            match OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) {
+                Ok(p) => {
+                    let p = Handle(p);
+                    // Fails if it is ending at this moment. Only the wait tells.
+                    let _ = TerminateProcess(p.0, 0);
+                    WaitForSingleObject(p.0, 10_000).0 == 0
+                }
+                Err(e) => e.code() == windows::Win32::Foundation::ERROR_INVALID_PARAMETER.to_hresult(),
+            }
         }
     }
 
@@ -241,6 +248,9 @@ mod win {
             assert_eq!(found[0].1.file_name(), exe.file_name());
             assert!(end(child.id()));
             assert!(child.try_wait().unwrap().is_some());
+            let pid = child.id();
+            drop(child); // Windows forgets an ended process once nobody holds it
+            assert!(end(pid), "gone already is as good as ended");
         }
     }
 }

@@ -5,6 +5,7 @@ import { useApp } from "../App";
 import { Item, PageHead, Range, Section, Toggle } from "../components/ui";
 import { api, IS_MAC, keyLabel, MOD } from "../lib/api";
 
+const PARAKEET = "ggml-parakeet-tdt-0.6b-v3-q8_0.bin";
 const LLM_MODELS = [
   { file: "Qwen3.5-4B-Q4_K_M.gguf", label: "Qwen3.5 4B, best quality" },
   { file: "Qwen3.5-2B-Q4_K_M.gguf", label: "Qwen3.5 2B, about 2x faster" },
@@ -13,7 +14,14 @@ const SPEECH_MODELS = [
   { file: "ggml-large-v3-turbo-q8_0.bin", label: "Whisper large turbo, best with a GPU" },
   { file: "ggml-small.en-q8_0.bin", label: "Whisper small, English, fast on a CPU" },
   { file: "ggml-small-q8_0.bin", label: "Whisper small, all languages" },
+  { file: PARAKEET, label: "Parakeet, European languages, fastest on a CPU" },
 ];
+/** Those from the list below that Parakeet knows. */
+const PARAKEET_LANGUAGES = ["en", "es", "fr", "de", "pt", "it"];
+const speechModels = (language: string) =>
+  SPEECH_MODELS.filter((m) =>
+    m.file === PARAKEET ? !IS_MAC && PARAKEET_LANGUAGES.includes(language) : language === "en" || !m.file.includes(".en"),
+  );
 const LANGUAGES: [string, string][] = [
   ["en", "English"],
   ["auto", "Detect automatically"],
@@ -151,9 +159,13 @@ export default function SettingsPage() {
             ))}
           </select>
         </Item>
-        <Item name="Speech model" help="Switching downloads the model if it isn't on disk yet.">
+        <Item name="Speech model" help={
+            s.asr.model === PARAKEET
+              ? "Parakeet makes fewer mistakes in everyday speech, but more in names and code: your dictionary only corrects its text afterwards. It always runs on the processor."
+              : "Switching downloads the model if it isn't on disk yet."
+          }>
           <select className="input" aria-label="Speech model" value={s.asr.model} onChange={(e) => update((x) => (x.asr.model = e.target.value))}>
-            {SPEECH_MODELS.filter((m) => s.asr.language === "en" || !m.file.includes(".en")).map((m) => (
+            {speechModels(s.asr.language).map((m) => (
               <option key={m.file} value={m.file}>
                 {m.label}
               </option>

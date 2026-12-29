@@ -6,6 +6,14 @@ use crate::settings::{AsrSettings, LlmSettings, Settings};
 /// English only: fewer errors than the multilingual model of the same size.
 pub const SMALL_EN: &str = "ggml-small.en-q8_0.bin";
 pub const SMALL_MULTI: &str = "ggml-small-q8_0.bin";
+/// Runs on the processor in Voxora's own server. Fewer errors than Whisper small in ordinary speech, more in
+/// names and code, because it takes no word list. Windows only.
+pub const PARAKEET: &str = "ggml-parakeet-tdt-0.6b-v3-q8_0.bin";
+/// It finds out by itself which of these it hears, and turns any other language into nonsense.
+const PARAKEET_LANGUAGES: [&str; 25] = [
+    "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt", "nl", "pl", "pt",
+    "ro", "ru", "sk", "sl", "sv", "uk",
+];
 pub const REWRITE_SMALL: &str = "Qwen3.5-2B-Q4_K_M.gguf";
 /// The rewrite's time limit on a CPU: with the GPU's 2.5 s, 7 of 17 benchmark rewrites were cut off.
 const CPU_REWRITE_TIMEOUT_MS: u64 = 8000;
@@ -67,9 +75,14 @@ pub fn tune(s: &mut Settings, tier: Tier) {
     fit_language(s);
 }
 
-/// The English-only speech model cannot do other languages. Returns whether it was replaced.
+/// Not every speech model can do every language. Returns whether it was replaced.
 pub fn fit_language(s: &mut Settings) -> bool {
-    let wrong = s.asr.model == SMALL_EN && s.asr.language != "en";
+    let wrong = match s.asr.model.as_str() {
+        SMALL_EN => s.asr.language != "en",
+        // "auto" can be any language.
+        PARAKEET => !PARAKEET_LANGUAGES.contains(&s.asr.language.as_str()),
+        _ => false,
+    };
     if wrong {
         s.asr.model = SMALL_MULTI.into();
     }
@@ -141,9 +154,19 @@ mod tests {
     }
 
     #[test]
+    fn parakeet_never_gets_a_language_it_does_not_know() {
+        for (language, model) in [("en", PARAKEET), ("de", PARAKEET), ("hi", SMALL_MULTI), ("auto", SMALL_MULTI)] {
+            let mut s = Settings::default();
+            (s.asr.model, s.asr.language) = (PARAKEET.into(), language.into());
+            assert_eq!(fit_language(&mut s), model != PARAKEET, "{language}");
+            assert_eq!(s.asr.model, model, "{language}");
+        }
+    }
+
+    #[test]
     fn every_model_setup_can_choose_is_downloadable() {
         let d = Settings::default();
-        for f in [SMALL_EN, SMALL_MULTI, REWRITE_SMALL, &d.asr.model, &d.llm.model] {
+        for f in [SMALL_EN, SMALL_MULTI, PARAKEET, REWRITE_SMALL, &d.asr.model, &d.llm.model] {
             assert!(CATALOG.iter().any(|a| a.file == f), "{f}");
         }
     }

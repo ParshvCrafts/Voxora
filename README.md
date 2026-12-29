@@ -244,6 +244,8 @@ MIT © Parshv Patel. Downloaded at runtime, not redistributed here:
 [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT; the macOS app bundles a whisper-server
 built from whisper.cpp source),
 [Whisper large-v3-turbo](https://huggingface.co/openai/whisper-large-v3-turbo) (MIT),
+[Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) by NVIDIA (CC BY 4.0,
+converted and quantized by ggml-org),
 [Qwen3.5](https://huggingface.co/Qwen/Qwen3.5-4B) (Apache-2.0),
 [Silero VAD](https://github.com/snakers4/silero-vad) (MIT).
 The app bundles the [Inter](https://rsms.me/inter/) typeface (OFL).

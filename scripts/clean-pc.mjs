@@ -2,7 +2,8 @@
 // for both engines, point the app at the virtual microphone, take screenshots.
 // Used by .github/workflows/clean-machine.yml. Voxora must run with
 // WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=19444.
-//   node scripts/clean-pc.mjs <screenshot folder> [microphone name] [upgraded]
+//   node scripts/clean-pc.mjs <screenshot folder> [microphone name] [upgraded | <speech model file>]
+// A speech model: choose it in the settings of a Voxora that is set up, download it, wait until it runs.
 // "upgraded": the Store version after the installer version. Nothing to set up, the history is there.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,7 +32,14 @@ const shot = async (name) => writeFileSync(join(shots, `${name}.png`), Buffer.fr
 const call = (cmd, args = {}) => js(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`);
 
 const t0 = Date.now();
-if (!upgraded) {
+const model = /\.bin$/.test(upgraded ?? "") && upgraded;
+if (model) {
+  const s = await call("get_settings");
+  s.asr.model = model;
+  await call("save_settings", { settings: s });
+  if ((await call("get_status")).missing.length) await call("install");
+  await sleep(2000); // the old engine still says "ready" at first
+} else if (!upgraded) {
   await until("setup page", () => js(`!!document.querySelector(".btn.primary.lg")`), 60000);
   console.log("shown before setup is done: onboarded =", (await call("get_settings")).onboarded);
   await sleep(1500);
@@ -49,7 +57,7 @@ const status = await until("engines to settle", async () => {
   return !s.installing && !s.missing.length && settled(s) && s;
 }, 15 * 60000, 1000);
 await sleep(1500);
-await shot("3-home");
+await shot(model ? "4-other-model" : "3-home");
 console.log(`settled after ${Math.round((Date.now() - t0) / 1000)} s:`, JSON.stringify(status));
 if (mic) {
   const s = await call("get_settings");
@@ -58,12 +66,13 @@ if (mic) {
   console.log(`speech model ${s.asr.model}, rewrite model ${s.llm.model}, key ${s.hotkey.dictation_key}`);
 }
 let ok = status.asr.startsWith("ready") && status.llm.startsWith("ready");
-if (upgraded) {
+if (upgraded && !model) {
   const rows = await call("history", { query: "", limit: 10, offset: 0 });
   const notice = await js(`document.querySelector('.main').innerText.includes("You have two versions of Voxora")`);
   console.log(`history rows: ${rows.length}, told about the two versions: ${notice}`);
   ok &&= rows.length > 0 && notice;
 }
-console.log(ok ? "PASS first run" : "FAIL first run");
+const what = model ? `runs ${model}` : "first run";
+console.log(ok ? `PASS ${what}` : `FAIL ${what}`);
 ws.close();
 process.exit(ok ? 0 : 1);

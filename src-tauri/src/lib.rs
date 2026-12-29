@@ -11,6 +11,8 @@ mod hotkey;
 #[cfg_attr(target_os = "macos", path = "mac/inject.rs")]
 mod inject;
 mod package;
+#[cfg(windows)]
+mod parakeet;
 #[cfg_attr(target_os = "macos", path = "mac/target.rs")]
 mod target;
 mod tray;
@@ -100,6 +102,13 @@ fn prepare_store_version(paths: &Paths, at_login: bool) -> bool {
 }
 
 pub fn run() {
+    #[cfg(windows)]
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if args.first().is_some_and(|a| a == parakeet::ROLE) {
+            std::process::exit(parakeet::main(&args));
+        }
+    }
     let paths = Paths::new();
     let _log_guard = init_logging(&paths);
     tracing::info!("Voxora {} starting", env!("CARGO_PKG_VERSION"));

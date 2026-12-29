@@ -155,6 +155,18 @@ jobs:
       - name: First run (setup page, download, engines)
         shell: bash
         run: node scripts/clean-pc.mjs shots "CABLE Output (VB-Audio Virtual Cable)"
+      - name: The other speech engine, and back
+        if: github.job == 'windows-new'
+        timeout-minutes: 8
+        shell: powershell
+        run: &parakeet |
+          $mic = "CABLE Output (VB-Audio Virtual Cable)"
+          node scripts/clean-pc.mjs shots $mic ggml-parakeet-tdt-0.6b-v3-q8_0.bin; if ($LASTEXITCODE) { exit 1 }
+          "Parakeet processes: $(@(Get-CimInstance Win32_Process -Filter "Name='voxora.exe'" | ? CommandLine -match '--speech-engine').Count)"
+          Start-Sleep 15   # the warm-up
+          & .\scripts\e2e.ps1 -Only short -Wait 30000 -Out "Speakers (VB-Audio"; $failed = $LASTEXITCODE
+          & .\scripts\e2e.ps1 -Only plain -Wait 30000 -Out "Speakers (VB-Audio"; $failed += $LASTEXITCODE
+          node scripts/clean-pc.mjs shots $mic ggml-small.en-q8_0.bin; exit ($failed + $LASTEXITCODE)
       - name: Cut off the internet and start again
         shell: pwsh
         run: |
@@ -202,6 +214,33 @@ jobs:
           & .\scripts\e2e.ps1 -Only lostgpu -Wait 20000 -Out "Speakers (VB-Audio"; $failed = $LASTEXITCODE
           node scripts/pill-size.mjs; $failed += $LASTEXITCODE
           Get-Content "$d\logs\voxora*.log"
+          exit $failed
+      - name: How long a dictation takes, this version and the last release on the same machine
+        if: github.job == 'windows-new'
+        timeout-minutes: 8
+        shell: powershell
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release download -R $env:GITHUB_REPOSITORY -p '*setup.exe' -D last; if ($LASTEXITCODE) { exit 1 }
+          $app = "$env:LOCALAPPDATA\Voxora\voxora.exe"; $failed = 0
+          $env:LOCALAPPDATA = "C:\Users\Jos$([char]0xE9) $([char]0x674E)"
+          foreach ($v in 'dl', 'last', 'dl') {
+            Stop-Process -Name voxora -Force -ErrorAction SilentlyContinue; Start-Sleep 3
+            $env:LOCALAPPDATA, $keep = (Split-Path (Split-Path $app)), $env:LOCALAPPDATA   # the installer reads it
+            Start-Process (Get-ChildItem $v -Recurse -Filter *setup.exe)[0].FullName '/S' -Wait
+            $env:LOCALAPPDATA = $keep
+            Start-Process $app '--minimized'; $t = Get-Date
+            foreach ($port in 18181, 18080) {
+              while ($true) {
+                try { if ((Invoke-WebRequest "http://127.0.0.1:$port/health" -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200) { break } } catch {}
+                if (((Get-Date) - $t).TotalSeconds -gt 90) { throw "engine on $port did not start" }
+                Start-Sleep 1
+              }
+            }
+            Start-Sleep 20   # the warm-up
+            "=== $((Get-Item $app).VersionInfo.ProductVersion) from $v"
+            & .\scripts\e2e.ps1 -Only plain -Wait 30000 -Out "Speakers (VB-Audio"; $failed += $LASTEXITCODE
+          }
           exit $failed
       - name: Logs
         if: always()
@@ -263,6 +302,11 @@ jobs:
         shell: powershell
         run: |
           & .\scripts\e2e.ps1 -Only short -Wait 30000 -Out "Speakers (VB-Audio"; exit $LASTEXITCODE
+      - name: The other speech engine, and back
+        if: matrix.before == 'nothing'
+        timeout-minutes: 8
+        shell: powershell
+        run: *parakeet
       - name: Autostart, start again, the installer version leaves, uninstall
         timeout-minutes: 6
         shell: powershell

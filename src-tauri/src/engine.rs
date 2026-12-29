@@ -1690,6 +1690,10 @@ fn place_vc_runtime(_app: &AppHandle, _p: &Paths) {}
 /// Models are named without a folder, and the engines run in the models folder: whisper.cpp for Windows
 /// reads its arguments in the system's old code page, so it cannot open `C:\Users\José\...`.
 fn asr_sidecar(p: &Paths, s: &Settings, gpu: Gpu) -> Sidecar {
+    #[cfg(windows)]
+    if s.asr.model == hardware::PARAKEET {
+        return parakeet_sidecar(p, s);
+    }
     let mut args = vec![
         "-m".into(),
         s.asr.model.clone(),
@@ -1711,8 +1715,7 @@ fn asr_sidecar(p: &Paths, s: &Settings, gpu: Gpu) -> Sidecar {
     let computes_on_cpu =
         gpu == Gpu::Off || (gpu == Gpu::Native && !p.runtime.join("whisper").join("ggml-cuda.dll").exists());
     if cfg!(windows) && computes_on_cpu {
-        let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-        args.extend(["-t".into(), hardware::cpu_threads(logical).to_string()]);
+        args.extend(["-t".into(), speech_threads()]);
     }
     Sidecar::new(
         Spec {
@@ -1723,6 +1726,34 @@ fn asr_sidecar(p: &Paths, s: &Settings, gpu: Gpu) -> Sidecar {
             port: s.asr.port,
             health_path: "/health",
             log_path: p.logs.join("whisper-server.log"),
+        },
+        Some(Box::new(winutil::adopt_child)),
+    )
+}
+
+fn speech_threads() -> String {
+    let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+    hardware::cpu_threads(logical).to_string()
+}
+
+/// This program once more, as a server (`parakeet.rs`). It reads its arguments as Unicode, so the engine
+/// folder may be named in full.
+#[cfg(windows)]
+fn parakeet_sidecar(p: &Paths, s: &Settings) -> Sidecar {
+    let engine = p.engine_dir("whisper").to_string_lossy().into_owned();
+    let args = [crate::parakeet::ROLE, &engine, "-m", &s.asr.model, "-vm", "ggml-silero-v6.2.0.bin"];
+    let mut args: Vec<String> = args.map(String::from).into();
+    // "-ng": never on the GPU, see `on_cpu`.
+    args.extend(["--port".into(), s.asr.port.to_string(), "-t".into(), speech_threads(), "-ng".into()]);
+    Sidecar::new(
+        Spec {
+            name: "Parakeet",
+            exe: std::env::current_exe().unwrap_or_default(),
+            dir: p.models.clone(),
+            args,
+            port: s.asr.port,
+            health_path: "/health",
+            log_path: p.logs.join("parakeet.log"),
         },
         Some(Box::new(winutil::adopt_child)),
     )
@@ -1932,6 +1963,18 @@ mod tests {
                 assert!(side.spec.args.iter().all(|a| !a.contains(&home)), "{:?}", side.spec.args);
                 assert_eq!(side.spec.dir, p.models, "models are named without a folder");
             }
+        }
+    }
+
+    #[test]
+    fn parakeet_is_this_program_and_counts_as_running_on_the_processor() {
+        let (p, mut s) = (Paths::new(), Settings::default());
+        s.asr.model = hardware::PARAKEET.into();
+        for gpu in [Gpu::Off, Gpu::Native, Gpu::Vulkan(1)] {
+            let side = asr_sidecar(&p, &s, gpu);
+            assert_eq!(side.spec.exe, std::env::current_exe().unwrap());
+            assert_eq!(side.spec.args[0], crate::parakeet::ROLE, "without it a second app would start");
+            assert!(on_cpu(&side), "no GPU to give up on or to come back to");
         }
     }
 

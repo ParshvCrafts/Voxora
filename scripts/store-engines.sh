@@ -26,7 +26,7 @@ get whisper "$whisper" "$whisper_sha"
 get llama "$llama" "$llama_sha"
 
 mkdir -p "$app/engines/whisper" "$app/engines/llama"
-cp "$tmp"/whisper/Release/{whisper-server.exe,whisper.dll,ggml.dll,ggml-base.dll,ggml-cpu*.dll} "$app/engines/whisper/"
+cp "$tmp"/whisper/Release/{whisper-server.exe,whisper.dll,parakeet.dll,ggml.dll,ggml-base.dll,ggml-cpu*.dll} "$app/engines/whisper/"
 cp "$tmp"/llama/{llama-server.exe,llama-server-impl.dll,llama-common.dll,llama.dll,mtmd.dll,libomp.dll,ggml.dll,ggml-base.dll,ggml-cpu*.dll,ggml-vulkan.dll} "$app/engines/llama/"
 cp "$tmp/llama/ggml-vulkan.dll" "$app/engines/whisper/"
 for e in whisper llama; do cp "$vcrt"/*.dll "$app/engines/$e/"; done

@@ -120,6 +120,15 @@ pub const CATALOG: &[Asset] = &[
         bytes: 264_464_607,
     },
     Asset {
+        id: "parakeet-tdt-v3-q8",
+        label: "Parakeet TDT 0.6B v3 (Q8, 669 MB)",
+        kind: Kind::Model,
+        file: "ggml-parakeet-tdt-0.6b-v3-q8_0.bin",
+        url: "https://huggingface.co/ggml-org/parakeet-GGUF/resolve/main/ggml-parakeet-tdt-0.6b-v3-q8_0.bin",
+        sha256: "4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e",
+        bytes: 668_757_119,
+    },
+    Asset {
         id: "silero-vad",
         label: "Silero VAD v6.2",
         kind: Kind::Model,
