@@ -38,6 +38,15 @@ pub fn nvidia_tier(vram_mib: f32, driver: &str) -> Result<Tier, String> {
     Ok(if vram_mib < FULL_MIB { Tier::SmallGpu } else { Tier::Gpu })
 }
 
+/// Which Vulkan device is the card called `gpu`, from `llama-server --list-devices`. The first one is
+/// often the slow graphics chip inside the processor. Both servers count the devices in this order.
+pub fn vulkan_device(list: &str, gpu: &str) -> Option<usize> {
+    list.lines().find_map(|l| {
+        let (n, name) = l.trim().strip_prefix("Vulkan")?.split_once(": ")?;
+        name.strip_prefix(gpu)?.starts_with(" (").then(|| n.parse().ok())?
+    })
+}
+
 /// First setup only: replace defaults that are too heavy for this computer. Choices the user
 /// already made are kept.
 pub fn tune(s: &mut Settings, tier: Tier) {
@@ -137,6 +146,15 @@ mod tests {
         for f in [SMALL_EN, SMALL_MULTI, REWRITE_SMALL, &d.asr.model, &d.llm.model] {
             assert!(CATALOG.iter().any(|a| a.file == f), "{f}");
         }
+    }
+
+    #[test]
+    fn the_card_is_found_by_name_not_by_place() {
+        let list = "Available devices:\r\n  Vulkan0: Intel(R) RaptorLake-S Mobile Graphics Controller (16237 MiB, 15469 MiB free)\r\n  \
+                    Vulkan1: NVIDIA GeForce RTX 4060 Laptop GPU (7956 MiB, 5955 MiB free)\r\n";
+        assert_eq!(vulkan_device(list, "NVIDIA GeForce RTX 4060 Laptop GPU"), Some(1));
+        assert_eq!(vulkan_device(list, "NVIDIA GeForce RTX 4060"), None, "another card with a similar name");
+        assert_eq!(vulkan_device("Available devices:\n", "NVIDIA GeForce RTX 4060"), None);
     }
 
     #[test]

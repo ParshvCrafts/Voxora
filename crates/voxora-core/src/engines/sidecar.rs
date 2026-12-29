@@ -14,6 +14,8 @@ use futures_util::future::BoxFuture;
 pub struct Spec {
     pub name: &'static str,
     pub exe: PathBuf,
+    /// Where it runs, so that arguments can name files without the user's folder.
+    pub dir: PathBuf,
     pub args: Vec<String>,
     pub port: u16,
     /// GET path that returns 200 only once the model is loaded.
@@ -120,9 +122,7 @@ impl Sidecar {
             .map_err(|e| format!("log file: {e}"))?;
         let mut cmd = Command::new(&self.spec.exe);
         cmd.args(&self.spec.args).stdin(Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
-        if let Some(dir) = self.spec.exe.parent() {
-            cmd.current_dir(dir); // CUDA DLLs live next to the exe
-        }
+        cmd.current_dir(&self.spec.dir);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -225,6 +225,7 @@ mod tests {
             let spec = Spec {
                 name: "test",
                 exe: exe.into(),
+                dir: std::env::temp_dir(),
                 args: args.split(' ').map(String::from).collect(),
                 port: usable_port(0),
                 health_path: "/",

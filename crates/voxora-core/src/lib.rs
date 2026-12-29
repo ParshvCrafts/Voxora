@@ -18,3 +18,5 @@ pub mod pipeline;
 pub mod prompts;
 pub mod settings;
 pub mod store;
+pub mod takeover;
+pub mod update;

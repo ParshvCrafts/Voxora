@@ -25,6 +25,8 @@ pub struct Settings {
     pub paste: PasteSettings,
     pub history: HistorySettings,
     pub autostart: bool,
+    /// Ask GitHub once a day for a new version. Off unless the user turns it on.
+    pub check_updates: bool,
     pub theme: Theme,
     /// Set once the first-run wizard finished.
     pub onboarded: bool,
@@ -73,6 +75,7 @@ impl Default for Settings {
             paste: PasteSettings::default(),
             history: HistorySettings::default(),
             autostart: true,
+            check_updates: false,
             theme: Theme::System,
             onboarded: false,
             tuned: false,
