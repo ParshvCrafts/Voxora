@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/overlay.png" width="420" alt="The Voxora HUD while listening: a black capsule with a red recording dot and white live audio bars, nothing else">
+  <img src="docs/assets/demo.gif" width="420" alt="Animated demo with recreated screens and real Voxora output. While the key is held, a caption card above the pill shows the words live, including um and actually no. On release, the clean text appears in an email, then in a code editor, where load underscore config becomes load_config.">
 </p>
 
 Voxora is free, MIT-licensed dictation for Windows and macOS that runs entirely on your
@@ -26,10 +26,6 @@ people who dictate into code editors, AI chats and LaTeX as often as into email:
 2, actually no, Wednesday" to Wednesday, and turns *"sigma from i equals 1 to n of x sub i"*
 into `\sum_{i=1}^{n} x_i`. How it compares with Handy, OpenWhispr, Wispr Flow and others, with
 sources: [docs/COMPARISON.md](docs/COMPARISON.md).
-
-<p align="center">
-  <img src="docs/assets/demo.gif" width="420" alt="Animated demo with recreated screens and real Voxora output. While the key is held, a caption card above the pill shows the words live, including um and actually no. On release, the clean text appears in an email, then in a code editor, where load underscore config becomes load_config.">
-</p>
 
 ## What it does
 

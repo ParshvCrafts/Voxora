@@ -29,7 +29,8 @@ What comes next, roughly in order. Want to help with one? Comment on its issue, 
 Small, well-scoped, mostly in `crates/voxora-core` (pure Rust, testable without a GPU):
 
 - **More spoken symbols and units** in `normalize.rs`, each with a test.
-- **More spoken casing commands** ("camel case get user by id") in `identifier_commands`
+- **More spoken math** (floor and ceiling, "n choose k", logarithms with a base) in `math.rs`.
+- **More spoken casing commands** ("dot case", "path case") in `identifier_commands`
   (`normalize.rs`).
 
 ## Not planned
