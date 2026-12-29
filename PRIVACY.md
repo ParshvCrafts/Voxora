@@ -22,7 +22,7 @@ you delete it.
 
 If you move from the installer to the Microsoft Store version, your history is copied. The first copy stays in
 `%LOCALAPPDATA%\Voxora`, also after you uninstall that version and when you clear the history in the new one. Delete that folder
-to remove it.
+to remove it; what you dictated in that version after moving is only there.
 
 ## When Voxora uses the internet
 

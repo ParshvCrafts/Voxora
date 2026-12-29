@@ -72,7 +72,9 @@ fn init_logging(paths: &Paths) -> tracing_appender::non_blocking::WorkerGuard {
 /// comes along once. Returns false if this version should not start.
 #[cfg(windows)]
 fn prepare_store_version(paths: &Paths, at_login: bool) -> bool {
-    if !package::replace_running_installer_version(at_login, paths.db.exists()) {
+    // Set once the user moved here from the installer version.
+    let moved = paths.root.join("moved-here");
+    if !package::replace_running_installer_version(at_login, &moved) {
         tracing::info!("the installer version keeps running; not starting");
         return false;
     }
@@ -80,6 +82,7 @@ fn prepare_store_version(paths: &Paths, at_login: bool) -> bool {
     match voxora_core::takeover::take_over(&old, &paths.root) {
         Ok(None) => true,
         Ok(Some(missed)) => {
+            let _ = std::fs::write(&moved, "");
             tracing::info!(?missed, "took over history, settings and models from the installer version");
             true
         }
@@ -162,7 +165,8 @@ pub fn run() {
             }
             engine.watch_for_updates();
             engine.start_engines();
-            if !minimized || !s.onboarded || !engine.missing_assets().is_empty() {
+            let lost_history = engine.status().history_problem.is_some();
+            if !minimized || !s.onboarded || !engine.missing_assets().is_empty() || lost_history {
                 show_main(&handle);
             }
             Ok(())

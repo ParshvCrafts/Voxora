@@ -55,13 +55,14 @@ if ($Step -eq 'install') {
   $task = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\$($p.PackageFamilyName)\VoxoraStartup"
   $on = Until 20 { (Get-ItemProperty $task).State -eq 2 }
   Check 'starts with Windows, as chosen on the setup page' $on "state $((Get-ItemProperty $task -EA SilentlyContinue).State)"
-  Start-Store; Start-Sleep 5
-  Check 'a second start changes nothing' ((Running).Count -eq 1) "$(Running)"
+  $first = @(Get-Process voxora).Id; Start-Store; Start-Sleep 5; $now = @(Get-Process voxora).Id
+  Check 'a second start changes nothing' ($first.Count -eq 1 -and "$first" -eq "$now") "process $first, then $now"
   Stop-Process -Name voxora -Force; Start-Sleep 3
   Check 'no engine left behind' (@(Get-Process whisper-server, llama-server -EA SilentlyContinue).Count -eq 0) ''
   if ($upgrade) {
     # At login Windows may start both. The one with the current history has to win, without a question.
     Start-Process "$old\voxora.exe" '--minimized'; Start-Sleep 5
+    Check 'the old version is running again' ((Running) -contains "$old\voxora.exe") "$(Running)"
     Invoke-CommandInDesktopPackage -PackageFamilyName $p.PackageFamilyName -AppId Voxora -Command "$($p.InstallLocation)\voxora.exe" -Args '--minimized'
     $won = Until 30 { $r = @(Running); $r.Count -eq 1 -and $r[0] -like '*\WindowsApps\*' }
     Check 'at login the Store version takes over from the old one' $won "$(Running)"

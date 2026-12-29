@@ -22,11 +22,14 @@ pub fn take_over(old: &Path, new: &Path) -> Result<Option<Vec<String>>, String> 
     }
     let (here, gone): (Vec<_>, Vec<_>) = DATA.iter().partition(|f| old.join(f).exists());
     for f in here {
-        let part = new.join(format!("{f}.part"));
-        // On the disk for real before it gets its final name, or a power loss could leave an empty file there.
-        std::fs::copy(old.join(f), &part)
-            .and_then(|_| std::fs::OpenOptions::new().write(true).open(&part)?.sync_all())
-            .map_err(|e| err(f, e))?;
+        // Only the content (`fs::copy` would also copy "read-only"), and on the disk for real before it
+        // gets its final name, or a power loss could leave an empty file there.
+        let copy = || {
+            let mut to = std::fs::File::create(new.join(format!("{f}.part")))?;
+            std::io::copy(&mut std::fs::File::open(old.join(f))?, &mut to)?;
+            to.sync_all()
+        };
+        copy().map_err(|e| err(f, e))?;
     }
     // Left by a try that was cut off; an old -wal must not meet a newer database.
     for f in gone {
@@ -148,6 +151,23 @@ mod tests {
             assert_eq!(got, [Ok(None), Ok(Some(vec![]))]);
             assert!(!new.join("voxora.db.part").exists());
         }
+    }
+
+    #[test]
+    fn a_read_only_file_comes_along_and_can_be_changed_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        std::fs::create_dir_all(&old).unwrap();
+        let file = old.join("settings.json");
+        std::fs::write(&file, "{}").unwrap();
+        let before = std::fs::metadata(&file).unwrap().permissions();
+        let mut locked = before.clone();
+        locked.set_readonly(true);
+        std::fs::set_permissions(&file, locked).unwrap();
+        let got = take_over(&old, &new);
+        std::fs::set_permissions(&file, before).unwrap(); // so the folder can be deleted
+        assert_eq!(got, Ok(Some(vec![])));
+        std::fs::write(new.join("settings.json"), "changed").unwrap();
     }
 
     #[test]

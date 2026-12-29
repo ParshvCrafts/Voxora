@@ -95,8 +95,9 @@ mod win {
     }
 
     /// The installer version keeps the dictation key and the history to itself while it runs. Returns
-    /// false if this version should not start. `chosen`: the user moved to this version before.
-    pub fn replace_running_installer_version(at_login: bool, chosen: bool) -> bool {
+    /// false if this version should not start. The file `moved` is
+    /// there once the user moved to this version.
+    pub fn replace_running_installer_version(at_login: bool, moved: &Path) -> bool {
         let running = other_versions();
         if running.is_empty() {
             return true;
@@ -104,7 +105,7 @@ mod win {
         if at_login {
             // No questions while someone logs in. Windows started both; new dictations belong in the
             // history that has come along, not in the one left behind.
-            return chosen && running.into_iter().all(|(pid, _)| end(pid));
+            return moved.exists() && running.into_iter().all(|(pid, _)| end(pid));
         }
         let yes = message(
             "Another version of Voxora is running. Close it and use the Microsoft Store version?\n\n\
@@ -117,6 +118,9 @@ mod win {
                 "Windows did not let Voxora close the other version. Quit it from its icon in the tray, then start this one again.",
             );
             return false;
+        }
+        if yes {
+            let _ = std::fs::write(moved, "");
         }
         yes
     }

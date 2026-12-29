@@ -89,8 +89,8 @@ export default function Home({ go }: { go: (page: string) => void }) {
           <div style={{ flex: 1 }}>
             <div style={{ fontWeight: 600, marginBottom: 4 }}>You have two versions of Voxora</div>
             <div className="muted">
-              This one is from the Microsoft Store and has your history. Uninstall the older one. Its copy of your history stays in{" "}
-              <code>%LOCALAPPDATA%\Voxora</code>; delete that folder when you no longer need it.
+              This one is from the Microsoft Store and updates itself. Uninstall the other one. Its history stays in{" "}
+              <code>%LOCALAPPDATA%\Voxora</code>; what you dictated in it after you moved here is only there.
             </div>
           </div>
           <button className="btn" onClick={() => api.openLink("apps")}>
