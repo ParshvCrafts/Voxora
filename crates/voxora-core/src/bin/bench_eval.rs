@@ -188,7 +188,7 @@ async fn main() {
     let whisper = WhisperClient::new(arg("--whisper-port").and_then(|p| p.parse().ok()).unwrap_or(settings.asr.port));
 
     if let Some(l) = &llm {
-        l.warm_up().await.expect("LLM server not reachable; start llama-server first");
+        l.warm_up(Mode::Clean, &[]).await.expect("LLM server not reachable; start llama-server first");
     }
 
     let mut rows = Vec::new();
@@ -234,14 +234,13 @@ async fn main() {
                 spoken_words(&c.spoken).split_whitespace().collect::<Vec<_>>().join(" ")
             };
             if let Some(l) = llm.as_ref().filter(|_| cpu && c.mode.uses_llm()) {
-                let _ = l.prime(c.mode, "", &terms).await;
+                let _ = l.prime(c.mode, &terms).await;
             }
             let t = Instant::now();
             let o = pipeline::process(
                 Request {
                     raw: &raw,
                     profile: Profile { mode: c.mode, paste: PasteKeys::CtrlV, terminal_period: true },
-                    app_exe: "",
                     dict: &dict,
                     terms: &terms,
                     spoken_commands: true,

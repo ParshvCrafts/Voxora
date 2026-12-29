@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::mode::Mode;
 use crate::pipeline::Rewriter;
 use crate::prompts;
 
@@ -28,14 +29,14 @@ impl OpenAiCompat {
     }
 
     /// Send a 1-token request so the model is loaded and the prompt prefix cache is warm.
-    pub async fn warm_up(&self) -> Result<(), String> {
-        self.complete(prompts::messages(crate::mode::Mode::Clean, "warm up", "", &[]), 4).await.map(|_| ())
+    pub async fn warm_up(&self, mode: Mode, terms: &[String]) -> Result<(), String> {
+        self.complete(prompts::messages(mode, "warm up", terms), 4).await.map(|_| ())
     }
 
     /// Let the server read everything that comes before the transcript, so the rewrite that follows
-    /// only has to read the transcript. Takes seconds on a CPU when the mode or app changed.
-    pub async fn prime(&self, mode: crate::mode::Mode, app: &str, terms: &[String]) -> Result<(), String> {
-        self.complete(prompts::messages(mode, "", app, terms), 1).await.map(|_| ())
+    /// only has to read the transcript. Takes seconds on a CPU when the mode or the word list changed.
+    pub async fn prime(&self, mode: Mode, terms: &[String]) -> Result<(), String> {
+        self.complete(prompts::messages(mode, "", terms), 1).await.map(|_| ())
     }
 }
 

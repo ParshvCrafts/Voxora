@@ -6,12 +6,19 @@
 # its microphone set to "CABLE Output"; bench audio generated (scripts/gen-bench-audio.ps1).
 # -Out: the cable's playback endpoint (its name varies by driver install, e.g. "Speakers (2- VB-Audio Virtual Cable)").
 # -Only: run one part (the long dictation alone plays for about 100 s).
+# "plain": three dictations into an ordinary app (not a terminal, which gets Technical mode), with their times.
 # To keep test dictations out of your own history and settings, start Voxora with LOCALAPPDATA set to
 # a folder whose Voxora\models and Voxora\runtime are junctions to the real ones.
 param([string]$Audio = "$PSScriptRoot\..\bench\audio", [string]$Out = "CABLE Input",
-  [ValidateSet("all", "short", "long", "window", "lostgpu")][string]$Only = "all",
+  [ValidateSet("all", "short", "long", "window", "lostgpu", "plain")][string]$Only = "all",
   [int]$Wait = 8000)   # how long to wait for the text (ms): raise it on a PC without a GPU
 $ErrorActionPreference = 'Stop'
+if ($Only -eq "plain" -and (Get-Process -Id $PID).ProcessName -eq "powershell") {
+  # The app goes by the program's name: the same PowerShell under another name is an ordinary app.
+  $exe = "$env:TEMP\textbox.exe"; Copy-Item "$PSHOME\powershell.exe" $exe -Force
+  & $exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Audio $Audio -Out $Out -Only plain -Wait $Wait
+  exit $LASTEXITCODE
+}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type @"
 using System; using System.Runtime.InteropServices;
@@ -124,6 +131,19 @@ Focus-Box; $box.Text = ""
 Pump 200; Assert-Focus; [K]::Up($RALT)
 $got = WaitText ""
 Check "spoken math rendered" ($got.Contains([string][char]0x00B2)) $got
+}
+
+if ($Only -eq "plain") {
+$times = foreach ($n in 1, 2, 3) {
+  Focus-Box; $box.Text = ""
+  [K]::Down($RALT); Pump 400
+  & $player "$Audio\corr-01.wav" $Out | Out-Null
+  Pump 300; Assert-Focus; [K]::Up($RALT)
+  $t0 = Get-Date; $got = WaitText ""; ((Get-Date) - $t0).TotalMilliseconds -as [int]
+  Check "ordinary app, dictation $n" ($got -match "Wednesday" -and $got -notmatch "Tuesday") $got
+  Pump 1500
+}
+Write-Host "TIMES release->text: $($times -join ', ') ms"
 }
 
 if ($Only -in "all", "long") {

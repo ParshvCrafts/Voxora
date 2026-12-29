@@ -131,9 +131,10 @@ pub fn response_format() -> Value {
     })
 }
 
-/// Chat messages for one rewrite. `app` is the target executable (a formatting hint only);
-/// `terms` are the user's dictionary spellings.
-pub fn messages(mode: Mode, transcript: &str, app: &str, terms: &[String]) -> Vec<Value> {
+/// Chat messages for one rewrite; `terms` are the user's dictionary spellings. Everything before the
+/// transcript depends on the mode and those spellings only: on a CPU any other change there (the
+/// app's name, once) makes the server read it all again, 12 s on a 4-core PC.
+pub fn messages(mode: Mode, transcript: &str, terms: &[String]) -> Vec<Value> {
     let mut system = format!(
         "You edit dictated speech-to-text transcripts. {ROLE}\n\n{}\n\n{}",
         if mode == Mode::Concise { BRIEF } else { FAITHFUL },
@@ -141,9 +142,6 @@ pub fn messages(mode: Mode, transcript: &str, app: &str, terms: &[String]) -> Ve
     );
     if !terms.is_empty() {
         system += &format!("\n\nPreferred spellings: {}.", terms.join(", "));
-    }
-    if !app.is_empty() {
-        system += &format!("\nThe text will be pasted into {app}.");
     }
     let mut v = vec![json!({ "role": "system", "content": system })];
     for (input, output) in examples(mode) {
@@ -173,11 +171,11 @@ mod tests {
 
     #[test]
     fn transcript_is_last_and_wrapped() {
-        let m = messages(Mode::Clean, "hello there", "Slack.exe", &["PyTorch".into()]);
+        let m = messages(Mode::Clean, "hello there", &["PyTorch".into()]);
         let last = m.last().unwrap()["content"].as_str().unwrap();
         assert!(last.contains("<transcript>\nhello there\n</transcript>"));
         let sys = m[0]["content"].as_str().unwrap();
-        assert!(sys.contains("PyTorch") && sys.contains("Slack.exe"));
+        assert!(sys.contains("PyTorch"));
         // Few-shot replies are valid JSON in the same shape we parse.
         assert!(parse_reply(m[2]["content"].as_str().unwrap()).is_some());
     }
@@ -195,7 +193,7 @@ mod tests {
     #[test]
     fn only_concise_may_shorten() {
         for m in Mode::ALL {
-            let sys = messages(m, "x", "", &[])[0]["content"].as_str().unwrap().to_string();
+            let sys = messages(m, "x", &[])[0]["content"].as_str().unwrap().to_string();
             assert_eq!(sys.contains("not a summary"), m != Mode::Concise, "{m:?}");
             assert_eq!(sys.contains("as short as possible"), m == Mode::Concise, "{m:?}");
         }

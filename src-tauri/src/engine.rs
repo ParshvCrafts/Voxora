@@ -538,7 +538,7 @@ impl Engine {
             self.spawn_live(id);
         }
         if s.llm.enabled && profile.mode.uses_llm() {
-            self.prime_llm(profile.mode, app, s.dictionary.terms.clone());
+            self.prime_llm(profile.mode, s.dictionary.terms.clone());
         }
         let tx = self.tx.clone();
         let max = Duration::from_secs(u64::from(s.audio.max_recording_secs));
@@ -550,7 +550,7 @@ impl Engine {
 
     /// On a CPU, reading the prompt takes longer than writing the answer. Do it while the user is
     /// still speaking. A GPU needs a fraction of a second, so it is left alone.
-    fn prime_llm(self: &Arc<Self>, mode: Mode, app: String, terms: Vec<String>) {
+    fn prime_llm(self: &Arc<Self>, mode: Mode, terms: Vec<String>) {
         let on_cpu = !self.on_gpu() || self.status.lock().unwrap().llm.contains("CPU");
         // While the previous dictation is still being rewritten, that one comes first.
         if !on_cpu || self.llm_server.read().unwrap().is_none() || self.process_lock.try_lock().is_err() {
@@ -560,7 +560,7 @@ impl Engine {
         let task = tauri::async_runtime::spawn(async move {
             let t = Instant::now();
             // Only a head start: if it fails, the rewrite itself reports the problem.
-            let done = tokio::time::timeout(Duration::from_secs(20), llm.prime(mode, &app, &terms)).await;
+            let done = tokio::time::timeout(Duration::from_secs(20), llm.prime(mode, &terms)).await;
             tracing::debug!(ok = matches!(done, Ok(Ok(()))), ms = t.elapsed().as_millis() as u64, "prompt prepared");
         });
         self.stop_priming();
@@ -783,7 +783,6 @@ impl Engine {
             pipeline::Request {
                 raw: &raw,
                 profile,
-                app_exe: &target.ctx.exe,
                 dict: &dict,
                 terms: &s.dictionary.terms,
                 spoken_commands: s.spoken_commands,
@@ -1034,7 +1033,6 @@ impl Engine {
             pipeline::Request {
                 raw: &d.raw_text,
                 profile,
-                app_exe: &d.app_exe,
                 dict: &dict,
                 terms: &s.dictionary.terms,
                 spoken_commands: s.spoken_commands,
@@ -1377,7 +1375,7 @@ impl Engine {
         } else {
             self.set_status(|st| st.llm = "connecting".into());
         }
-        match llm.warm_up().await {
+        match llm.warm_up(s.mode, &s.dictionary.terms).await {
             Ok(()) => {
                 self.llm_errors.store(0, Ordering::SeqCst); // those from while it was loading
                 if !self.status.lock().unwrap().llm.contains("CPU") {

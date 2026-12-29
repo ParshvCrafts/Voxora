@@ -37,7 +37,6 @@ pub trait Rewriter {
 pub struct Request<'a> {
     pub raw: &'a str,
     pub profile: Profile,
-    pub app_exe: &'a str,
     pub dict: &'a DictMatcher,
     pub terms: &'a [String],
     pub spoken_commands: bool,
@@ -230,7 +229,7 @@ async fn polish<R: Rewriter>(
 /// One model call plus the guard.
 async fn rewrite<R: Rewriter>(req: &Request<'_>, llm: &R, source: &str) -> Result<String, String> {
     let mode = req.profile.mode;
-    let messages = prompts::messages(mode, source, req.app_exe, req.terms);
+    let messages = prompts::messages(mode, source, req.terms);
     // Rewrites are about as long as the input; JSON wrapper + slack on top.
     let max_tokens = (source.len() / 2 + 64).min(2048) as u32;
     let reply = llm.complete(messages, max_tokens).await.map_err(|e| format!("llm error: {e}"))?;
@@ -299,7 +298,6 @@ mod tests {
         Request {
             raw,
             profile: Profile { mode, paste: PasteKeys::CtrlV, terminal_period: true },
-            app_exe: "notepad.exe",
             dict,
             terms: &[],
             spoken_commands: true,
