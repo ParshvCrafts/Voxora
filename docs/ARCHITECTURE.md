@@ -45,6 +45,24 @@ flowchart LR
 | Visual C++ runtime for the servers | Shipped with Voxora, copied next to each server | Not needed |
 | Permissions | None | Accessibility (key + paste), Microphone |
 
+## Two Windows versions, one program
+
+`voxora.exe` asks Windows whether it runs as the Microsoft Store package (`package.rs`) and behaves
+accordingly. The package is built by `scripts/store-engines.sh` and `scripts/pack-msix.ps1`.
+
+| | Installer | Microsoft Store package |
+|---|---|---|
+| Engines | Downloaded at setup: CUDA or processor builds | Inside the package, because Windows does not start downloaded programs from a package's data folder: one build for Vulkan and the processor |
+| Graphics card | NVIDIA, through CUDA | The same NVIDIA cards, through Vulkan. The card is chosen by name, since Vulkan often lists the slower built-in graphics first |
+| Data folder | `%LOCALAPPDATA%\Voxora` | `%LOCALAPPDATA%\Packages\<package>\LocalState\Voxora`, deleted with the app |
+| Start with Windows | Registry, on by default | Windows' startup task, after setup asked |
+| Updates | Opt-in note on Home (`update.rs`) | The Store |
+
+The first start of the Store version takes over what the installer version saved (`takeover.rs`): history and
+settings are copied, models get a second name on disk (hard link) instead of a second download. The
+installer version's folder is only read. Files carry the ending `.part` until all of them are there, so a
+takeover cut off by a power loss starts again.
+
 ## Lifecycle (src-tauri/src/engine.rs)
 
 1. **Key down** → snapshot the foreground app (exe, title, elevation), resolve the mode from app
@@ -87,5 +105,5 @@ flowchart LR
 ## Privacy
 
 The mic opens only while recording. Audio is never written to disk. Context detection reads the
-foreground process name and window title only. Pasted text is tagged so Windows clipboard history
+foreground process name and window title only. Details for users: [PRIVACY.md](../PRIVACY.md). Pasted text is tagged so Windows clipboard history
 and cloud clipboard skip it. Servers bind to `127.0.0.1`. No telemetry.

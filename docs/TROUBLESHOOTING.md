@@ -18,11 +18,12 @@ Settings → General → **Logs** opens the folder. Set `VOXORA_LOG=debug` for m
 | Dictation feels slow | Without an NVIDIA GPU everything runs on the processor. | Settings → Speech and rewriting: pick **Whisper small**, and turn off **AI rewrite** if you can do without it. |
 | Home says speech recognition did not start | The reason is in brackets, and in `whisper-server.log`. | Click **Restart**. If it stays, attach the log to a [bug report](https://github.com/ParshvCrafts/Voxora/issues). Logs never contain your words. |
 | Windows blocks the installer with no "Run anyway" | Smart App Control (on some new Windows 11 PCs) blocks every unsigned app. | There is no exception for one app. Voxora cannot run while it is on. The switch is in Windows Security → App & browser control → Smart App Control; [read what it does](https://support.microsoft.com/en-us/topic/what-is-smart-app-control-285ea03d-fa88-4d56-882e-6698afdb7003) before you decide. |
+| "Voxora needs Microsoft Edge WebView2" | The part of Windows that draws Voxora's window is missing (some Windows 10 PCs). | Install it from the page that opens, then start Voxora again. |
 | Setup says the download failed | No connection, or a company or school network that blocks Hugging Face. Voxora uses the proxy from the Windows settings and has a second source on GitHub. | Try another network, for example a phone hotspot. What is already downloaded is kept. |
 | Ctrl+Alt+V conflicts with Word/Excel Paste Special | Same shortcut. | Settings → Keyboard → change **Paste last dictation**. |
 | The cleaned-up text changed or dropped something | The AI edit is checked, but no check is perfect. | Press **Ctrl+Alt+R** to paste your exact words, or open **History**, choose **Exact words** and click Copy. |
 | Ctrl+Alt+R is used by another app | Same shortcut. | Settings → Keyboard → change **Paste exact words**. |
-| Windows Defender / SmartScreen warning | Unsigned app that uses a keyboard hook and `SendInput`. | "More info → Run anyway", or build from source. |
+| "Windows protected your PC" when you run the installer | The installer is not signed, and Windows warns about every program it has not seen many people download. | "More info → Run anyway", or build from source. |
 | Text lands in the wrong window | Voxora pastes into whatever has focus at the moment the text is ready. | Keep focus in the target until the pill disappears (typically < 1 s). |
 
 ## Recovering text

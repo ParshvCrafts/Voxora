@@ -7,7 +7,9 @@ set -euo pipefail
 app=$1 vcrt=$2
 pins="$(dirname "$0")/../crates/voxora-core/src/engines/download.rs"
 gh=https://github.com/ggml-org
-# Same releases as the installer version. A new llama.cpp there needs the new checksum here.
+# Same releases as the installer version. A new llama.cpp there needs the new checksum here. Before
+# changing it, measure speech on a real card: whisper.cpp uses llama.cpp's Vulkan file, and if the two no
+# longer fit together it goes on without the card and says so only in its log.
 whisper=$(grep -o "$gh/whisper.cpp/releases/download/[^\"]*/whisper-bin-x64.zip" "$pins")
 whisper_sha=$(grep -A1 "$whisper" "$pins" | grep -oE '[0-9a-f]{64}')
 tag=$(grep -oE 'llama.cpp/releases/download/b[0-9]+' "$pins" | head -1 | grep -oE 'b[0-9]+$')

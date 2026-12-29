@@ -22,7 +22,11 @@ pub fn take_over(old: &Path, new: &Path) -> Result<Option<Vec<String>>, String> 
     }
     let (here, gone): (Vec<_>, Vec<_>) = DATA.iter().partition(|f| old.join(f).exists());
     for f in here {
-        std::fs::copy(old.join(f), new.join(format!("{f}.part"))).map_err(|e| err(f, e))?;
+        let part = new.join(format!("{f}.part"));
+        // On the disk for real before it gets its final name, or a power loss could leave an empty file there.
+        std::fs::copy(old.join(f), &part)
+            .and_then(|_| std::fs::OpenOptions::new().write(true).open(&part)?.sync_all())
+            .map_err(|e| err(f, e))?;
     }
     // Left by a try that was cut off; an old -wal must not meet a newer database.
     for f in gone {

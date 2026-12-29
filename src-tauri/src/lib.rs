@@ -23,6 +23,7 @@ use tauri::{AppHandle, Manager, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 use crate::engine::{Engine, Paths};
+use voxora_core::settings::Settings;
 
 pub fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -32,10 +33,12 @@ pub fn show_main(app: &AppHandle) {
     }
 }
 
-pub fn autostart_sync(app: &AppHandle, enabled: bool) {
+pub fn autostart_sync(app: &AppHandle, s: &Settings) {
+    let enabled = s.autostart;
     #[cfg(windows)]
     if package::is_store() {
-        return package::set_autostart(enabled);
+        // The setup page shows this switch; until setup is done nobody has agreed to it.
+        return package::set_autostart(enabled && s.onboarded);
     }
     let al = app.autolaunch();
     let current = al.is_enabled().unwrap_or(false);
@@ -69,7 +72,7 @@ fn init_logging(paths: &Paths) -> tracing_appender::non_blocking::WorkerGuard {
 /// comes along once. Returns false if this version should not start.
 #[cfg(windows)]
 fn prepare_store_version(paths: &Paths, at_login: bool) -> bool {
-    if !package::replace_running_installer_version(at_login) {
+    if !package::replace_running_installer_version(at_login, paths.db.exists()) {
         tracing::info!("the installer version keeps running; not starting");
         return false;
     }
@@ -104,6 +107,9 @@ pub fn run() {
     #[cfg(windows)]
     if let Err(e) = tauri::webview_version() {
         tracing::error!("no WebView2: {e}");
+        if minimized {
+            return; // not at every login
+        }
         package::tell(
             "Voxora needs Microsoft Edge WebView2 to show its window, and this PC does not have it. Microsoft's free \
              download opens now. Install it, then start Voxora again.",
@@ -149,10 +155,7 @@ pub fn run() {
             hotkey::install(engine.hotkey_sink(), &s.hotkey);
             engine.spawn_loop(rx);
             tray::create(&handle)?;
-            // The setup page shows this switch; before that nobody has agreed to it.
-            if s.onboarded || !package::is_store() {
-                autostart_sync(&handle, s.autostart);
-            }
+            autostart_sync(&handle, &s);
             #[cfg(windows)]
             if package::is_store() {
                 package::ask_for_microphone();

@@ -8,7 +8,10 @@ What comes next, roughly in order. Want to help with one? Comment on its issue, 
   (use the "macOS test report" template) decide when the beta label goes.
 - **Real-voice benchmarks.** A small, consented set of recordings with different accents and
   microphones, next to today's synthesized speech.
-- **Signed installers**, so Windows and macOS open them without a warning.
+- **Voxora in the Microsoft Store.** Windows shows no download warning for Store apps, and the Store
+  keeps them up to date. The package is built and tested with every release; publishing it comes next.
+  Signing the installer alone would not end the warning: Windows also wants to see many downloads first.
+- **winget**, so `winget install` works.
 
 ## Next
 
@@ -18,7 +21,6 @@ What comes next, roughly in order. Want to help with one? Comment on its issue, 
 - **AMD graphics cards** through Vulkan, first as an opt-in.
 - **More languages.** Whisper large-v3-turbo is multilingual; the rules and rewrite prompts are
   English today.
-- **Opt-in update check**, off by default, so Voxora stays offline unless asked.
 - **Live text in the app itself**, using a Text Services Framework service on Windows and an input
   method on macOS.
 - **Microphone level meter in Settings.**

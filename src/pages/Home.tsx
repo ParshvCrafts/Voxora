@@ -67,6 +67,12 @@ export default function Home({ go }: { go: (page: string) => void }) {
           </button>
         </div>
       )}
+      {status.history_problem && (
+        <div className="note-box err" role="alert">
+          Voxora cannot open your history, so new dictations are kept only until it quits. The file is still in the data folder. Restart
+          Voxora; if this stays, report it in Settings. ({status.history_problem})
+        </div>
+      )}
       {status.update && (
         <div className="group pad" role="status" style={{ display: "flex", gap: 20, alignItems: "center" }}>
           <div style={{ flex: 1 }}>
@@ -83,7 +89,8 @@ export default function Home({ go }: { go: (page: string) => void }) {
           <div style={{ flex: 1 }}>
             <div style={{ fontWeight: 600, marginBottom: 4 }}>You have two versions of Voxora</div>
             <div className="muted">
-              This one is from the Microsoft Store and updates itself. Uninstall the older one, so that only this one starts with Windows.
+              This one is from the Microsoft Store and has your history. Uninstall the older one. Its copy of your history stays in{" "}
+              <code>%LOCALAPPDATA%\Voxora</code>; delete that folder when you no longer need it.
             </div>
           </div>
           <button className="btn" onClick={() => api.openLink("apps")}>

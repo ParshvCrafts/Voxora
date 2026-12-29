@@ -169,6 +169,9 @@ Settings. Closing the window keeps it running in the tray; **Settings > Quit Vox
 
 ### Updating
 
+Voxora never looks for updates on its own. Turn on **Tell me about new versions** (setup page or
+Settings) and it asks GitHub once a day and shows a note on the Home page.
+
 Download the new installer from [Releases](https://github.com/ParshvCrafts/Voxora/releases) and
 run it over the current install; models, history and settings are kept. Your version is shown
 under **Settings > About**. On macOS, replace the app in Applications, then click
@@ -225,7 +228,8 @@ scripts              benchmark audio, end-to-end test, README image capture
 docs                 architecture, benchmarks, comparison, roadmap, troubleshooting
 ```
 
-Problems? See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+Problems? See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md). What Voxora stores and when it uses
+the internet: [PRIVACY.md](PRIVACY.md).
 
 ## Contributing
 

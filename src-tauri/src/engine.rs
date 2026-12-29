@@ -173,6 +173,8 @@ pub struct EngineStatus {
     pub store: bool,
     /// The installer version is still there beside the Store version.
     pub old_version: bool,
+    /// The history could not be opened: dictations are kept only until Voxora quits.
+    pub history_problem: Option<String>,
     /// A newer version, if the user asked to be told.
     pub update: Option<String>,
 }
@@ -268,8 +270,10 @@ impl Engine {
                 *port = got;
             }
         }
+        let mut history_problem = None;
         let store = Store::open(&paths.db).unwrap_or_else(|e| {
             tracing::error!("history database unavailable ({e}); using in-memory store");
+            history_problem = Some(e.to_string());
             Store::open_in_memory().expect("in-memory sqlite")
         });
         if settings.history.enabled
@@ -294,6 +298,7 @@ impl Engine {
                 asr: "stopped".into(),
                 llm: "stopped".into(),
                 store: package::is_store(),
+                history_problem,
                 ..Default::default()
             }),
             tier: Mutex::default(),
@@ -1060,7 +1065,7 @@ impl Engine {
         self.gesture.lock().unwrap().hold_threshold_ms = new.hotkey.hold_threshold_ms;
         *self.llm.write().unwrap() = OpenAiCompat::new(&llm_endpoint(&new), &new.llm.model);
         *self.settings.write().unwrap() = new.clone();
-        crate::autostart_sync(&self.app, new.autostart);
+        crate::autostart_sync(&self.app, &new);
         if old.check_updates != new.check_updates {
             self.check_for_update();
         }

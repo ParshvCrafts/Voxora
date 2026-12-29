@@ -60,6 +60,12 @@ if ($Step -eq 'install') {
   Stop-Process -Name voxora -Force; Start-Sleep 3
   Check 'no engine left behind' (@(Get-Process whisper-server, llama-server -EA SilentlyContinue).Count -eq 0) ''
   if ($upgrade) {
+    # At login Windows may start both. The one with the current history has to win, without a question.
+    Start-Process "$old\voxora.exe" '--minimized'; Start-Sleep 5
+    Invoke-CommandInDesktopPackage -PackageFamilyName $p.PackageFamilyName -AppId Voxora -Command "$($p.InstallLocation)\voxora.exe" -Args '--minimized'
+    $won = Until 30 { $r = Running; $r.Count -eq 1 -and $r[0] -like '*\WindowsApps\*' }
+    Check 'at login the Store version takes over from the old one' $won "$(Running)"
+    Stop-Process -Name voxora -Force; Start-Sleep 3
     Start-Process "$old\uninstall.exe" '/S' -Wait; Start-Sleep 5
     Check 'the installer version is gone' (-not (Test-Path "$old\voxora.exe")) $old
     Remove-Item $old -Recurse -Force   # what the uninstall help tells people to do

@@ -77,6 +77,8 @@ export interface Status {
   store: boolean;
   /** The installer version is still there beside the Store version. */
   old_version: boolean;
+  /** The history could not be opened: dictations are kept only until Voxora quits. */
+  history_problem: string | null;
   /** A newer version, if the user asked to be told. */
   update: string | null;
 }
