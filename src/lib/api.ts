@@ -35,6 +35,7 @@ export interface Settings {
   paste: { restore_clipboard: boolean; restore_delay_ms: number };
   history: { enabled: boolean; retention_days: number };
   autostart: boolean;
+  check_updates: boolean;
   theme: "system" | "light" | "dark";
   onboarded: boolean;
   tuned: boolean;
@@ -72,6 +73,12 @@ export interface Status {
   permission?: string | null;
   /** Setup is downloading or unpacking right now. */
   installing: boolean;
+  /** The Microsoft Store version, which updates itself. */
+  store: boolean;
+  /** The installer version is still there beside the Store version. */
+  old_version: boolean;
+  /** A newer version, if the user asked to be told. */
+  update: string | null;
 }
 
 /** What setup still has to download on this machine, in bytes. */
@@ -115,6 +122,7 @@ export const api = {
   restartEngines: () => invoke<void>("restart_engines"),
   setPaused: (paused: boolean) => invoke<void>("set_paused", { paused }),
   openFolder: (which: "logs" | "data") => invoke<void>("open_folder", { which }),
+  openLink: (which: "update" | "report" | "privacy" | "apps") => invoke<void>("open_link", { which }),
   requestPermission: () => invoke<void>("request_permission"),
 };
 

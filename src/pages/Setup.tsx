@@ -64,16 +64,28 @@ export default function Setup({ onDone }: { onDone: () => void }) {
         </p>
       </div>
 
-      {settings.llm.managed && (
+      {(settings.llm.managed || !settings.onboarded) && (
         <Section>
-          <Item
-            name={`AI rewrite${rewriteBytes > 0 ? `, ${gb(rewriteBytes)} GB` : ""}`}
-            help="Cleans up fillers and punctuation with a local language model. Speech-to-text works without it."
-          >
-            <span style={{ display: "inline-flex", ...(busy && { opacity: 0.4, pointerEvents: "none" }) }}>
-              <Toggle label="AI rewrite" checked={settings.llm.enabled} onChange={(v) => update((x) => (x.llm.enabled = v))} />
-            </span>
-          </Item>
+          {settings.llm.managed && (
+            <Item
+              name={`AI rewrite${rewriteBytes > 0 ? `, ${gb(rewriteBytes)} GB` : ""}`}
+              help="Cleans up fillers and punctuation with a local language model. Speech-to-text works without it."
+            >
+              <span style={{ display: "inline-flex", ...(busy && { opacity: 0.4, pointerEvents: "none" }) }}>
+                <Toggle label="AI rewrite" checked={settings.llm.enabled} onChange={(v) => update((x) => (x.llm.enabled = v))} />
+              </span>
+            </Item>
+          )}
+          {!settings.onboarded &&
+            (status.store ? (
+              <Item name="Start with Windows" help="Starts quietly in the tray, so the dictation key always works.">
+                <Toggle label="Start with Windows" checked={settings.autostart} onChange={(v) => update((x) => (x.autostart = v))} />
+              </Item>
+            ) : (
+              <Item name="Tell me about new versions" help="Asks GitHub once a day. Sends nothing about you or what you say.">
+                <Toggle label="Tell me about new versions" checked={settings.check_updates} onChange={(v) => update((x) => (x.check_updates = v))} />
+              </Item>
+            ))}
         </Section>
       )}
 

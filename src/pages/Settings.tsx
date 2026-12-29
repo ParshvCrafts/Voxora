@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
-import { FolderOpen, Power, RefreshCw } from "lucide-react";
+import { Flag, FolderOpen, Power, RefreshCw, ShieldCheck } from "lucide-react";
 import { useApp } from "../App";
 import { Item, PageHead, Range, Section, Toggle } from "../components/ui";
 import { api, IS_MAC, keyLabel, MOD } from "../lib/api";
@@ -263,6 +263,11 @@ export default function SettingsPage() {
         <Item name={IS_MAC ? "Open at login" : "Start with Windows"} help="Starts quietly in the menu bar or tray.">
           <Toggle label="Open at login" checked={s.autostart} onChange={(v) => update((x) => (x.autostart = v))} />
         </Item>
+        {!status.store && (
+          <Item name="Tell me about new versions" help="Asks GitHub once a day and shows a note on Home. Sends nothing about you or what you say.">
+            <Toggle label="Tell me about new versions" checked={s.check_updates} onChange={(v) => update((x) => (x.check_updates = v))} />
+          </Item>
+        )}
         <Item name="Appearance">
           <div className="seg" role="radiogroup" aria-label="Appearance">
             {(["system", "light", "dark"] as const).map((t) => (
@@ -288,9 +293,17 @@ export default function SettingsPage() {
             <Power size={15} /> Quit Voxora
           </button>
         </Item>
+        <Item name="Report a problem" help="Also if the AI rewrite wrote something wrong or offensive. Opens GitHub in your browser.">
+          <button className="btn" onClick={() => api.openLink("report")}>
+            <Flag size={15} /> Report
+          </button>
+          <button className="btn" onClick={() => api.openLink("privacy")}>
+            <ShieldCheck size={15} /> Privacy
+          </button>
+        </Item>
         <Item
           name="Your data"
-          help={`Models, history, settings and logs live in one folder. Closing the window only hides Voxora to the ${IS_MAC ? "menu bar" : "tray"}; Quit stops it. After uninstalling, delete that folder to remove everything.`}
+          help={`Models, history, settings and logs live in one folder. Closing the window only hides Voxora to the ${IS_MAC ? "menu bar" : "tray"}; Quit stops it. ${status.store ? "Uninstalling Voxora deletes that folder, history included." : "After uninstalling, delete that folder to remove everything."}`}
         >
           <button className="btn" onClick={() => api.openFolder("data")}>
             <FolderOpen size={15} /> Open data folder

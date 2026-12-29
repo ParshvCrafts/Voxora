@@ -67,6 +67,30 @@ export default function Home({ go }: { go: (page: string) => void }) {
           </button>
         </div>
       )}
+      {status.update && (
+        <div className="group pad" role="status" style={{ display: "flex", gap: 20, alignItems: "center" }}>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>Voxora {status.update} is out</div>
+            <div className="muted">Install it over this version. Your history, settings and models stay.</div>
+          </div>
+          <button className="btn primary" onClick={() => api.openLink("update")}>
+            See what is new
+          </button>
+        </div>
+      )}
+      {status.old_version && (
+        <div className="group pad" role="status" style={{ display: "flex", gap: 20, alignItems: "center" }}>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>You have two versions of Voxora</div>
+            <div className="muted">
+              This one is from the Microsoft Store and updates itself. Uninstall the older one, so that only this one starts with Windows.
+            </div>
+          </div>
+          <button className="btn" onClick={() => api.openLink("apps")}>
+            Installed apps
+          </button>
+        </div>
+      )}
       <div className="group hero">
         <div>
           <h1>{status.paused ? "Voxora is paused." : `Hold ${key} and speak.`}</h1>
