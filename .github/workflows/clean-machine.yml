@@ -43,6 +43,7 @@ jobs:
           STORE_NAME: ${{ vars.STORE_NAME }}
           STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
           STORE_PUBLISHER_NAME: ${{ vars.STORE_PUBLISHER_NAME }}
+          STORE_DISPLAY_NAME: ${{ vars.STORE_DISPLAY_NAME }}
         run: |
           version=$(node -p "require('./package.json').version")
           mkdir -p app store; cp target/release/voxora.exe app/
@@ -51,7 +52,7 @@ jobs:
           # The one to upload to Partner Center, once the names from there are set.
           if [ -n "$STORE_NAME" ]; then
             powershell -File scripts/pack-msix.ps1 -App app -Out "store/voxora-$version-store.msix" -Version "$version" \
-              -Name "$STORE_NAME" -Publisher "$STORE_PUBLISHER" -PublisherName "$STORE_PUBLISHER_NAME"
+              -Name "$STORE_NAME" -Publisher "$STORE_PUBLISHER" -PublisherName "$STORE_PUBLISHER_NAME" -DisplayName "$STORE_DISPLAY_NAME"
           fi
           ls -la store
       - uses: actions/upload-artifact@v4
