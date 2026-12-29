@@ -37,6 +37,25 @@ jobs:
       - run: pnpm tauri build --bundles nsis
       - uses: actions/upload-artifact@v4
         with: { name: new-windows, path: "target/release/bundle/nsis/*.exe" }
+      - name: Microsoft Store package
+        shell: bash
+        env:
+          STORE_NAME: ${{ vars.STORE_NAME }}
+          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+          STORE_PUBLISHER_NAME: ${{ vars.STORE_PUBLISHER_NAME }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          mkdir -p app store; cp target/release/voxora.exe app/
+          bash scripts/store-engines.sh app src-tauri/binaries/vcrt
+          powershell -File scripts/pack-msix.ps1 -App app -Out store/voxora-test.msix -Version "$version"
+          # The one to upload to Partner Center, once the names from there are set.
+          if [ -n "$STORE_NAME" ]; then
+            powershell -File scripts/pack-msix.ps1 -App app -Out "store/voxora-$version-store.msix" -Version "$version" \
+              -Name "$STORE_NAME" -Publisher "$STORE_PUBLISHER" -PublisherName "$STORE_PUBLISHER_NAME"
+          fi
+          ls -la store
+      - uses: actions/upload-artifact@v4
+        with: { name: new-store, path: "store/*.msix" }
 
   build-macos:
     runs-on: macos-15
@@ -195,6 +214,66 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "result-${{ github.job }}", path: shots }
+
+  store:
+    # The Microsoft Store package: on a new PC, and on one where the installer version is running.
+    needs: [build-windows, tools-windows]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { before: [nothing, installer] }
+    env: { GH_TOKEN: "${{ github.token }}", BEFORE: "${{ matrix.before }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: tools }
+      - uses: actions/download-artifact@v4
+        with: { name: new-store, path: dl }
+      - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
+      - name: Debug port for the window, no Visual C++ runtime
+        shell: pwsh
+        run: |
+          $k = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $k -Force | Out-Null; Set-ItemProperty $k 'voxora.exe' '--remote-debugging-port=19444'
+          foreach ($d in 'msvcp140','vcruntime140','vcruntime140_1','vcomp140') {
+            $f = "C:\Windows\System32\$d.dll"
+            if (Test-Path $f) { takeown /f $f | Out-Null; icacls $f /grant '*S-1-5-32-544:F' | Out-Null; Rename-Item $f "$d.gone" } }
+      - name: Use the published installer version, and leave it running
+        if: matrix.before == 'installer'
+        timeout-minutes: 10
+        shell: powershell
+        run: |
+          gh release download -p '*setup.exe' -D old
+          Start-Process (Get-Item old\*setup.exe).FullName '/S' -Wait
+          Start-Process "$env:LOCALAPPDATA\Voxora\voxora.exe"
+          node scripts/clean-pc.mjs shots\old "CABLE Output (VB-Audio Virtual Cable)"; if ($LASTEXITCODE) { exit 1 }
+          & .\scripts\e2e.ps1 -Only short -Wait 30000 -Out "Speakers (VB-Audio"; exit $LASTEXITCODE
+      - name: Install the package and start it
+        timeout-minutes: 5
+        shell: powershell
+        run: scripts\store-test.ps1 install
+      - name: Setup page, engines
+        timeout-minutes: 12
+        shell: pwsh
+        run: node scripts/clean-pc.mjs shots "CABLE Output (VB-Audio Virtual Cable)" $(if ($env:BEFORE -eq 'installer') { 'upgraded' })
+      - name: Dictate into a text box
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          & .\scripts\e2e.ps1 -Only short -Wait 30000 -Out "Speakers (VB-Audio"; exit $LASTEXITCODE
+      - name: Autostart, start again, the installer version leaves, uninstall
+        timeout-minutes: 6
+        shell: powershell
+        run: scripts\store-test.ps1 after
+      - name: Logs
+        if: always()
+        timeout-minutes: 2
+        shell: powershell
+        run: Get-Content "$env:LOCALAPPDATA\Packages\Voxora.Test_*\LocalState\Voxora\logs\*.log", kept-logs\*.log -EA SilentlyContinue; exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "result-store-${{ matrix.before }}", path: shots }
 
   windows-published:
     if: inputs.release

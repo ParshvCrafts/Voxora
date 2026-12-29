@@ -5300,7 +5300,7 @@ dependencies = [
 
 [[package]]
 name = "voxora"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "core-foundation 0.10.1",
  "core-graphics",
@@ -5328,7 +5328,7 @@ dependencies = [
 
 [[package]]
 name = "voxora-core"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "aho-corasick",
  "flate2",

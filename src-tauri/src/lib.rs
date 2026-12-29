@@ -100,6 +100,17 @@ pub fn run() {
     let minimized = std::env::args().any(|a| a == "--minimized");
     #[cfg(windows)]
     let minimized = minimized || (package::is_store() && package::started_at_login());
+    // The installer brings this part of Windows along, the Store cannot. Without it there is no window.
+    #[cfg(windows)]
+    if let Err(e) = tauri::webview_version() {
+        tracing::error!("no WebView2: {e}");
+        package::tell(
+            "Voxora needs Microsoft Edge WebView2 to show its window, and this PC does not have it. Microsoft's free \
+             download opens now. Install it, then start Voxora again.",
+        );
+        let _ = commands::open_link("webview2".into());
+        return;
+    }
     #[cfg(windows)]
     if package::is_store() && !prepare_store_version(&paths, minimized) {
         return;

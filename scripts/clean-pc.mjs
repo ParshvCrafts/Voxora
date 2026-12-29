@@ -2,11 +2,12 @@
 // for both engines, point the app at the virtual microphone, take screenshots.
 // Used by .github/workflows/clean-machine.yml. Voxora must run with
 // WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=19444.
-//   node scripts/clean-pc.mjs <screenshot folder> [microphone name]
+//   node scripts/clean-pc.mjs <screenshot folder> [microphone name] [upgraded]
+// "upgraded": the Store version after the installer version. Nothing to set up, the history is there.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const [shots, mic] = process.argv.slice(2);
+const [shots, mic, upgraded] = process.argv.slice(2);
 mkdirSync(shots, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (what, f, ms, every = 500) => {
@@ -29,15 +30,17 @@ const js = async (expression) => {
 const shot = async (name) => writeFileSync(join(shots, `${name}.png`), Buffer.from((await send("Page.captureScreenshot")).data, "base64"));
 const call = (cmd, args = {}) => js(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`);
 
-await until("setup page", () => js(`!!document.querySelector(".btn.primary.lg")`), 60000);
-console.log("shown before setup is done: onboarded =", (await call("get_settings")).onboarded);
-await sleep(1500);
-await shot("1-setup");
-console.log(await js("document.querySelector('.main').innerText"));
 const t0 = Date.now();
-await js(`document.querySelector(".btn.primary.lg").click()`);
-await sleep(8000);
-await shot("2-downloading");
+if (!upgraded) {
+  await until("setup page", () => js(`!!document.querySelector(".btn.primary.lg")`), 60000);
+  console.log("shown before setup is done: onboarded =", (await call("get_settings")).onboarded);
+  await sleep(1500);
+  await shot("1-setup");
+  console.log(await js("document.querySelector('.main').innerText"));
+  await js(`document.querySelector(".btn.primary.lg").click()`);
+  await sleep(8000);
+  await shot("2-downloading");
+}
 const settled = (s) => /^(ready|error)/.test(s.asr) && /^(ready|error|off)/.test(s.llm);
 const status = await until("engines to settle", async () => {
   const s = await call("get_status");
@@ -54,7 +57,13 @@ if (mic) {
   await call("save_settings", { settings: s });
   console.log(`speech model ${s.asr.model}, rewrite model ${s.llm.model}, key ${s.hotkey.dictation_key}`);
 }
-const ok = status.asr.startsWith("ready") && status.llm.startsWith("ready");
+let ok = status.asr.startsWith("ready") && status.llm.startsWith("ready");
+if (upgraded) {
+  const rows = await call("history", { query: "", limit: 10, offset: 0 });
+  const notice = await js(`document.querySelector('.main').innerText.includes("You have two versions of Voxora")`);
+  console.log(`history rows: ${rows.length}, told about the two versions: ${notice}`);
+  ok &&= rows.length > 0 && notice;
+}
 console.log(ok ? "PASS first run" : "FAIL first run");
 ws.close();
 process.exit(ok ? 0 : 1);

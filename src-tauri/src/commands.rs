@@ -130,6 +130,7 @@ pub fn open_link(which: String) -> Result<(), String> {
         "report" => "https://github.com/ParshvCrafts/Voxora/issues/new/choose",
         "privacy" => "https://github.com/ParshvCrafts/Voxora/blob/main/PRIVACY.md",
         "apps" if cfg!(windows) => "ms-settings:appsfeatures",
+        "webview2" => "https://go.microsoft.com/fwlink/p/?LinkId=2124703",
         "microphone" if cfg!(windows) => "ms-settings:privacy-microphone",
         _ => return Err("unknown link".into()),
     };
