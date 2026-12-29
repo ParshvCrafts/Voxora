@@ -36,7 +36,7 @@ if ($Step -eq 'install') {
     $before = (Get-FileHash "$old\settings.json").Hash
     [void][W]::PostMessage([W]::GetDlgItem($box, 6), 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)   # click Yes
   }
-  $up = Until 60 { $r = Running; $r.Count -eq 1 -and $r[0] -like '*\WindowsApps\*' }
+  $up = Until 60 { $r = @(Running); $r.Count -eq 1 -and $r[0] -like '*\WindowsApps\*' }
   Check 'only the Store version runs' $up "$(Running)"
   Start-Sleep 8; Shot '0-started'
   # The user's answer to "Let Voxora access your microphone?", which nobody can click here.
@@ -63,7 +63,7 @@ if ($Step -eq 'install') {
     # At login Windows may start both. The one with the current history has to win, without a question.
     Start-Process "$old\voxora.exe" '--minimized'; Start-Sleep 5
     Invoke-CommandInDesktopPackage -PackageFamilyName $p.PackageFamilyName -AppId Voxora -Command "$($p.InstallLocation)\voxora.exe" -Args '--minimized'
-    $won = Until 30 { $r = Running; $r.Count -eq 1 -and $r[0] -like '*\WindowsApps\*' }
+    $won = Until 30 { $r = @(Running); $r.Count -eq 1 -and $r[0] -like '*\WindowsApps\*' }
     Check 'at login the Store version takes over from the old one' $won "$(Running)"
     Stop-Process -Name voxora -Force; Start-Sleep 3
     Start-Process "$old\uninstall.exe" '/S' -Wait; Start-Sleep 5
