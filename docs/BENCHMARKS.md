@@ -39,6 +39,10 @@ rules finish them in under a millisecond. Per-case output:
 The smaller models Voxora picks for PCs without an NVIDIA GPU (Whisper small and Qwen3.5-2B) also
 pass **34 of 36**. How fast they run depends on the processor.
 
+Since 0.4.1 they answer sooner: the [clean machine test](../.github/workflows/clean-machine.yml) dictates the same
+short sentence into an ordinary app with the new version and the last release on one 4-core machine
+without a graphics card, and prints both times.
+
 ## Golden set (`bench/golden.json`)
 
 Twenty edge cases chosen to break dictation tools: spoken URLs and Windows paths, CLI flags, nested
