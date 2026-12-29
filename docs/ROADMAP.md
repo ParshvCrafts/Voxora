@@ -17,7 +17,6 @@ What comes next, roughly in order. Want to help with one? Comment on its issue, 
 
 - **Linux** (X11 first, then Wayland). The engine is portable; the four OS modules (`hotkey`,
   `inject`, `target`, `winutil`) need Linux versions.
-- **Faster without an NVIDIA GPU:** the Parakeet speech model, made for processors.
 - **AMD graphics cards** through Vulkan, first as an opt-in.
 - **More languages.** Whisper large-v3-turbo is multilingual; the rules and rewrite prompts are
   English today.

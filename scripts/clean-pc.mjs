@@ -58,6 +58,17 @@ const status = await until("engines to settle", async () => {
 }, 15 * 60000, 1000);
 await sleep(1500);
 await shot(model ? "4-other-model" : "3-home");
+if (model) {
+  await js("setTimeout(() => location.reload(), 0)"); // shows the settings saved above
+  await sleep(2000);
+  const open = `[...document.querySelectorAll("button, a")].find((b) => b.innerText.trim() === "Settings")`;
+  await until("the Settings button", () => js(`!!${open}`), 30000);
+  await js(`${open}.click()`);
+  await sleep(1000);
+  await js(`[...document.querySelectorAll("select")].find((e) => e.value === "${model}")?.scrollIntoView({ block: "center" })`);
+  await sleep(500);
+  await shot(`5-settings-${model.split("-")[1]}`);
+}
 console.log(`settled after ${Math.round((Date.now() - t0) / 1000)} s:`, JSON.stringify(status));
 if (mic) {
   const s = await call("get_settings");
@@ -66,6 +77,7 @@ if (mic) {
   console.log(`speech model ${s.asr.model}, rewrite model ${s.llm.model}, key ${s.hotkey.dictation_key}`);
 }
 let ok = status.asr.startsWith("ready") && status.llm.startsWith("ready");
+if (model) ok &&= (await call("get_settings")).asr.model === model; // not put back by the app
 if (upgraded && !model) {
   const rows = await call("history", { query: "", limit: 10, offset: 0 });
   const notice = await js(`document.querySelector('.main').innerText.includes("You have two versions of Voxora")`);

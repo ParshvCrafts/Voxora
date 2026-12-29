@@ -112,7 +112,8 @@ mod win {
              The first time, your history, settings and models come along.",
             MB_YESNO,
         );
-        if yes && !end_all(&running) {
+        // Listed again: the question may have been open for hours.
+        if yes && !end_all(&other_versions()) {
             // It runs as administrator, for example.
             tell(
                 "Windows did not let Voxora close the other version. Quit it from its icon in the tray, then start this one again.",

@@ -63,6 +63,23 @@ settings are copied, models get a second name on disk (hard link) instead of a s
 installer version's folder is only read. Files carry the ending `.part` until all of them are there, so a
 takeover cut off by a power loss starts again.
 
+## Speech engines
+
+| | Whisper | Parakeet (Windows, a choice in Settings) |
+|---|---|---|
+| Runs in | whisper-server | `voxora.exe --speech-engine`, the same program in a second role (`parakeet.rs`), because whisper.cpp ships a Parakeet library but no server for it |
+| Speaks | the same local HTTP interface | the same local HTTP interface, so everything after it is shared |
+| Processor or graphics card | both | processor |
+| Languages | about 100 | 25 European ones; Settings offers it only for those |
+| Your word list | steers recognition, and corrects spelling afterwards | corrects spelling afterwards only |
+
+Whisper normally computes a 30 s window, however short the recording is. On a processor Voxora asks for a
+window as long as the recording plus 3 s (`audio_ctx`). Technical and Math modes keep the full window, because
+formulas and rare names suffer from a short one, and so does a graphics card, where the full window costs little.
+
+The rewrite prompt depends only on the mode and the user's word list. That lets the server keep what
+it has read: on a processor, reading the prompt again takes longer than writing the answer.
+
 ## Lifecycle (src-tauri/src/engine.rs)
 
 1. **Key down** → snapshot the foreground app (exe, title, elevation), resolve the mode from app

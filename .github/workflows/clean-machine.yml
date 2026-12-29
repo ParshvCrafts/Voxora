@@ -162,7 +162,8 @@ jobs:
         run: &parakeet |
           $mic = "CABLE Output (VB-Audio Virtual Cable)"
           node scripts/clean-pc.mjs shots $mic ggml-parakeet-tdt-0.6b-v3-q8_0.bin; if ($LASTEXITCODE) { exit 1 }
-          "Parakeet processes: $(@(Get-CimInstance Win32_Process -Filter "Name='voxora.exe'" | ? CommandLine -match '--speech-engine').Count)"
+          $n = @(Get-CimInstance Win32_Process -Filter "Name='voxora.exe'" | ? CommandLine -match '--speech-engine').Count
+          if ($n -ne 1) { "FAIL $n Parakeet processes"; exit 1 }
           Start-Sleep 15   # the warm-up
           & .\scripts\e2e.ps1 -Only short -Wait 30000 -Out "Speakers (VB-Audio"; $failed = $LASTEXITCODE
           & .\scripts\e2e.ps1 -Only plain -Wait 30000 -Out "Speakers (VB-Audio"; $failed += $LASTEXITCODE
