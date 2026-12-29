@@ -33,9 +33,13 @@ fn main() {
     let pos = Arc::new(Mutex::new(0usize));
     let done = Arc::new(Mutex::new(false));
     let (p2, d2, data) = (pos.clone(), done.clone(), res.clone());
+    // Half a second in reserve: with the processor fully busy (engines on a PC without a GPU) the default
+    // 10 ms runs dry, and the sentence arrives with holes that no microphone would make.
+    let mut config = cfg.config();
+    config.buffer_size = cpal::BufferSize::Fixed(out_rate / 2);
     let stream = dev
         .build_output_stream(
-            cfg.config(),
+            config,
             move |out: &mut [f32], _| {
                 let mut p = p2.lock().unwrap();
                 for frame in out.chunks_mut(ch) {
@@ -51,10 +55,12 @@ fn main() {
             None,
         )
         .expect("output stream (is the device f32?)");
+    let t = std::time::Instant::now();
     stream.play().unwrap();
     while !*done.lock().unwrap() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    std::thread::sleep(std::time::Duration::from_millis(150));
-    println!("played {} s into {}", res.len() as f32 / out_rate as f32, name(&dev));
+    std::thread::sleep(std::time::Duration::from_millis(650)); // what is still in the buffer
+    let (audio, took) = (res.len() as f32 / out_rate as f32, t.elapsed().as_secs_f32());
+    println!("played {audio:.1} s in {took:.1} s into {}", name(&dev));
 }

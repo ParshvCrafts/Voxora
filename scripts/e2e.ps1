@@ -88,7 +88,7 @@ if ($Only -in "all", "short") {
 Set-Clipboard -Value "user's precious clipboard"
 Focus-Box; $box.Text = ""
 [K]::Down($RALT); Pump 400
-& $player "$Audio\corr-01.wav" $Out | Out-Null
+& $player "$Audio\corr-01.wav" $Out | Write-Host
 Pump 300; Assert-Focus; [K]::Up($RALT)
 $t0 = Get-Date; $got = WaitText ""
 $lat = [int]((Get-Date) - $t0).TotalMilliseconds
@@ -137,7 +137,7 @@ if ($Only -eq "plain") {
 $times = foreach ($n in 1, 2, 3) {
   Focus-Box; $box.Text = ""
   [K]::Down($RALT); Pump 400
-  & $player "$Audio\corr-01.wav" $Out | Out-Null
+  & $player "$Audio\corr-01.wav" $Out | Write-Host
   Pump 300; Assert-Focus; [K]::Up($RALT)
   $t0 = Get-Date; $got = WaitText ""; ((Get-Date) - $t0).TotalMilliseconds -as [int]
   Check "ordinary app, dictation $n" ($got -match "Wednesday" -and $got -notmatch "Tuesday") $got
@@ -186,7 +186,7 @@ if ($Only -eq "lostgpu") {
 foreach ($n in 1, 2) {
   Focus-Box; $box.Text = ""
   [K]::Down($RALT); Pump 400
-  & $player "$Audio\corr-01.wav" $Out | Out-Null
+  & $player "$Audio\corr-01.wav" $Out | Write-Host
   Pump 300; Assert-Focus; [K]::Up($RALT)
   Check "dictation $n after the GPU is lost" ((WaitText "") -match "processor took over") $box.Text
 }
@@ -228,7 +228,7 @@ else {
     [M]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [M]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 300
     if ([K]::GetForegroundWindow() -ne $main) { throw "Voxora lost focus; aborting." }
     [K]::Down($RALT); Start-Sleep -Milliseconds 400
-    & $player "$Audio\corr-01.wav" $Out | Out-Null
+    & $player "$Audio\corr-01.wav" $Out | Write-Host
     Start-Sleep -Milliseconds 300; [K]::Up($RALT)
     $end = (Get-Date).AddSeconds(8); $got = ""
     while ((Get-Date) -lt $end -and -not $got) { Start-Sleep -Milliseconds 100; $got = $value.Current.Value }
