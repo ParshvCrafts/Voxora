@@ -4,10 +4,14 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::mode::Mode;
+
 #[derive(Clone)]
 pub struct WhisperClient {
     http: reqwest::Client,
     pub base_url: String,
+    /// Compute only as much of Whisper's 30 s window as the recording needs.
+    short_window: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -26,7 +30,15 @@ impl WhisperClient {
             .no_proxy()
             .build()
             .expect("static reqwest config");
-        Self { http, base_url: format!("http://127.0.0.1:{port}") }
+        Self { http, base_url: format!("http://127.0.0.1:{port}"), short_window: false }
+    }
+
+    /// On a processor the short window is about three times as fast, with as few errors on ordinary
+    /// speech. Not in the modes that write formulas and code: there it turned "x squared" into "x2".
+    /// And not on a GPU, which is fast anyway; Apple's got ten times slower (whisper.cpp issue 4075).
+    pub fn suited_to(mut self, on_cpu: bool, mode: Mode) -> Self {
+        self.short_window = on_cpu && mode.math_style().is_none();
+        self
     }
 
     /// `samples`: 16 kHz mono f32. `prompt` biases spelling toward the user's vocabulary.
@@ -62,6 +74,9 @@ impl WhisperClient {
         if !prompt.is_empty() {
             form = form.text("prompt", prompt.to_string());
         }
+        if let Some(frames) = window(samples.len()).filter(|_| self.short_window) {
+            form = form.text("audio_ctx", frames.to_string());
+        }
         let resp = self
             .http
             .post(format!("{}/inference", self.base_url))
@@ -90,6 +105,18 @@ const PART_MAX: usize = 28 * RATE;
 const PART_MIN: usize = 18 * RATE;
 /// Never leave a last part too short to recognize.
 const TAIL_MIN: usize = 3 * RATE;
+
+/// Empty room Whisper needs after the speech. With 1 s it repeated itself ("Send, send, send"); with 3 s
+/// there were no more errors than with the full window.
+const WINDOW_MARGIN: usize = 3 * RATE;
+/// One of the 1,500 frames of Whisper's full window, in samples.
+const WINDOW_FRAME: usize = RATE / 50;
+
+/// How many frames of the window a recording needs, or nothing if it needs all of them.
+fn window(samples: usize) -> Option<usize> {
+    let frames = (samples + WINDOW_MARGIN).div_ceil(WINDOW_FRAME);
+    (frames < 1500).then_some(frames)
+}
 
 /// Cut a long recording at its quietest moments, so no word is split. Loses no samples.
 fn split_at_pauses(samples: &[f32]) -> Vec<&[f32]> {
@@ -246,7 +273,7 @@ mod tests {
             let port = l.local_addr().unwrap().port();
             let h = std::thread::spawn(move || {
                 // Answered connections stay open and silent, so reusing one would hang.
-                let mut answered = Vec::new();
+                let (mut answered, mut requests) = (Vec::new(), Vec::new());
                 for r in replies {
                     let (mut c, _) = l.accept().unwrap();
                     let (mut buf, mut got) = (vec![0; 1 << 16], Vec::new());
@@ -263,9 +290,11 @@ mod tests {
                         let n = c.read(&mut buf).unwrap();
                         got.extend_from_slice(&buf[..n]);
                     }
+                    requests.push(String::from_utf8_lossy(&got).into_owned());
                     let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{r}", r.len());
                     answered.push(c);
                 }
+                requests
             });
             (port, h)
         };
@@ -273,11 +302,36 @@ mod tests {
         let (port, h) = serve(vec![r#"{"text":" One."}"#, r#"{"text":" "}"#, r#"{"text":" Three."}"#]);
         let t = WhisperClient::new(port).transcribe(&audio, "en", "").await.unwrap();
         assert_eq!(t.text, "One. Three.");
-        h.join().unwrap();
+        assert!(h.join().unwrap().iter().all(|r| !r.contains("audio_ctx")), "a GPU gets the full window");
+
+        // On the processor every part gets a window of its own length: 1 s and 3 s of room are 200 frames.
+        let (port, h) = serve(vec![r#"{"text":" One."}"#]);
+        let on_cpu = WhisperClient::new(port).suited_to(true, Mode::Clean);
+        on_cpu.transcribe(&audio[..RATE], "en", "").await.unwrap();
+        assert!(h.join().unwrap()[0].contains("name=\"audio_ctx\"\r\n\r\n200\r\n"));
+
         let (port, h) = serve(vec![r#"{"text":" One."}"#, r#"{"error":"out of memory"}"#]);
         let e = WhisperClient::new(port).transcribe(&audio, "en", "").await.unwrap_err();
         assert!(e.contains("out of memory"), "{e}");
         h.join().unwrap();
+    }
+
+    #[test]
+    fn only_ordinary_speech_on_a_processor_gets_the_short_window() {
+        let short = |on_cpu, mode| WhisperClient::new(1).suited_to(on_cpu, mode).short_window;
+        assert!(short(true, Mode::Clean) && short(true, Mode::Professional));
+        assert!(!short(true, Mode::Technical) && !short(true, Mode::Math));
+        assert!(!short(false, Mode::Clean));
+    }
+
+    #[test]
+    fn the_window_always_holds_the_recording_and_some_room() {
+        for secs in [0, 1, 5, 20, 26] {
+            let s = secs * RATE + 1;
+            assert!(window(s).unwrap() * WINDOW_FRAME >= s + 3 * RATE, "{secs} s");
+        }
+        assert_eq!(window(27 * RATE), None, "the full window, as whisper.cpp sets it itself");
+        assert_eq!(window(PART_MAX), None);
     }
 
     #[test]

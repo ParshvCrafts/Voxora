@@ -627,7 +627,8 @@ impl Engine {
             let Some(step) = live.next(&samples, &voiced) else { continue };
             samples.truncate(step.len);
             let s = self.settings();
-            let whisper = self.whisper.read().unwrap().clone();
+            // The live words are only looked at: speed first, in every mode.
+            let whisper = self.speech(Mode::Clean);
             let prompt = vocabulary_prompt(&s.dictionary.terms);
             let t = Instant::now();
             let answer = tokio::time::timeout(LIVE_TIMEOUT, whisper.transcribe(&samples, &s.asr.language, &prompt))
@@ -753,7 +754,7 @@ impl Engine {
         }
         let prompt = vocabulary_prompt(&s.dictionary.terms);
         let t_asr = Instant::now();
-        let text = match self.transcribe(&rec.samples, &s.asr.language, &prompt).await {
+        let text = match self.transcribe(&rec.samples, mode, &s.asr.language, &prompt).await {
             Ok(t) => t,
             Err(e) => {
                 tracing::error!("transcription failed for good: {e}");
@@ -873,7 +874,13 @@ impl Engine {
     }
 
     /// Transcribe, and get the engine going again if it fails: restart it, then do without the GPU.
-    async fn transcribe(self: &Arc<Self>, samples: &[f32], language: &str, prompt: &str) -> Result<String, String> {
+    async fn transcribe(
+        self: &Arc<Self>,
+        samples: &[f32],
+        mode: Mode,
+        language: &str,
+        prompt: &str,
+    ) -> Result<String, String> {
         enum Repair {
             Restart,
             UseCpu,
@@ -884,7 +891,7 @@ impl Engine {
         }
         with_repairs(
             || {
-                let whisper = self.whisper.read().unwrap().clone();
+                let whisper = self.speech(mode);
                 Box::pin(async move {
                     let answer = whisper.transcribe(samples, language, prompt).await;
                     answer.map(|t| t.text).inspect_err(|e| tracing::warn!("transcription failed: {e}"))
@@ -1192,6 +1199,11 @@ impl Engine {
         });
     }
 
+    /// How to ask the speech engine that runs now.
+    fn speech(&self, mode: Mode) -> WhisperClient {
+        self.whisper.read().unwrap().clone().suited_to(on_cpu(&self.asr.read().unwrap()), mode)
+    }
+
     fn on_gpu(&self) -> bool {
         *self.tier.lock().unwrap() != Tier::Cpu
     }
@@ -1244,7 +1256,7 @@ impl Engine {
         if res.is_ok() {
             // First CUDA inference compiles kernels; do it now, not on the user's first words.
             // It also shows whether this GPU can do the work at all.
-            let w = self.whisper.read().unwrap().clone();
+            let w = self.speech(Mode::Clean);
             res = w.transcribe(&vec![0.0; audio::RATE as usize], "en", "").await.map(|_| ());
         }
         // Unloaded, restarted or replaced while it was loading: whoever did that takes it from here.

@@ -6,7 +6,7 @@
 //! ```
 //! Without `--audio`, the spoken text is fed straight to the rewrite pipeline (isolates the
 //! text stages). With it, each case's WAV goes through whisper-server first and WER is scored.
-//! `--cpu` does what the app does without a GPU: a longer time limit, and the prompt is prepared
+//! `--cpu` does what the app does without a GPU: a longer time limit, a shorter Whisper window where the app uses one, and the prompt is prepared
 //! before the transcript arrives (not timed; in the app it happens while you speak).
 //! Servers must already be running (the app starts them; see docs/BENCHMARKS.md).
 
@@ -222,7 +222,12 @@ async fn main() {
                 let (samples, rate) = decode_wav(&bytes).expect("decode wav");
                 assert_eq!(rate, 16_000, "bench WAVs must be 16 kHz");
                 let t = Instant::now();
-                let tr = whisper.transcribe(&samples, "en", &prompt).await.expect("whisper-server");
+                let tr = whisper
+                    .clone()
+                    .suited_to(cpu, c.mode)
+                    .transcribe(&samples, "en", &prompt)
+                    .await
+                    .expect("whisper-server");
                 row.asr_ms.push(t.elapsed().as_millis() as u64);
                 asr_filter::clean(&tr.text, 10_000).unwrap_or_default()
             } else {
