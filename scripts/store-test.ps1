@@ -39,6 +39,8 @@ if ($Step -eq 'install') {
   $up = Until 60 { $r = @(Running); $r.Count -eq 1 -and $r[0] -like '*\WindowsApps\*' }
   Check 'only the Store version runs' $up "$(Running)"
   Start-Sleep 8; Shot '0-started'
+  $taken = @(Select-String 'is taken' "$env:LOCALAPPDATA\Packages\$($p.PackageFamilyName)\LocalState\Voxora\logs\voxora*.log")
+  Check 'waited for the engines of the other version' ($taken.Count -eq 0) "$($taken.Line)"
   # The user's answer to "Let Voxora access your microphone?", which nobody can click here.
   $k = "HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\$($p.PackageFamilyName)"
   "microphone answer before: $((Get-ItemProperty $k -EA SilentlyContinue).Value)"

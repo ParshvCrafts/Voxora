@@ -105,14 +105,14 @@ mod win {
         if at_login {
             // No questions while someone logs in. Windows started both; new dictations belong in the
             // history that has come along, not in the one left behind.
-            return moved.exists() && running.into_iter().all(|(pid, _)| end(pid));
+            return moved.exists() && end_all(&running);
         }
         let yes = message(
             "Another version of Voxora is running. Close it and use the Microsoft Store version?\n\n\
              The first time, your history, settings and models come along.",
             MB_YESNO,
         );
-        if yes && !running.into_iter().all(|(pid, _)| end(pid)) {
+        if yes && !end_all(&running) {
             // It runs as administrator, for example.
             tell(
                 "Windows did not let Voxora close the other version. Quit it from its icon in the tray, then start this one again.",
@@ -171,6 +171,20 @@ mod win {
         }
     }
 
+    /// Ends them and waits for their engines, which hold the ports and the graphics memory a moment longer.
+    fn end_all(versions: &[(u32, PathBuf)]) -> bool {
+        let ended = versions.iter().all(|(pid, _)| end(*pid));
+        let theirs = |p: &Path| versions.iter().any(|(_, exe)| exe.parent().is_some_and(|dir| p.starts_with(dir)));
+        for _ in 0..50 {
+            let engines = ["whisper-server.exe", "llama-server.exe"].into_iter().flat_map(processes_named);
+            if !ended || !engines.into_iter().any(|(_, p)| theirs(&p)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        ended
+    }
+
     /// Ending it is safe: every dictation is on disk the moment it was recognized, and its engines
     /// end with it (`winutil::adopt_child`).
     fn end(pid: u32) -> bool {
@@ -191,6 +205,23 @@ mod win {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn ending_a_version_waits_for_its_engines() {
+            let dir = tempfile::tempdir().unwrap();
+            let start = |name: &str, pings: &str| {
+                let exe = dir.path().join(name);
+                std::fs::copy(r"C:\Windows\System32\ping.exe", &exe).unwrap();
+                let mut cmd = std::process::Command::new(&exe);
+                (cmd.args(["-n", pings, "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap(), exe)
+            };
+            let (mut app, _) = start("voxora-test-app.exe", "30");
+            let (mut engine, _) = start("whisper-server.exe", "3"); // gone after about 2 s
+            let versions = processes_named("voxora-test-app.exe");
+            assert!(end_all(&versions));
+            assert!(app.try_wait().unwrap().is_some());
+            assert!(engine.try_wait().unwrap().is_some(), "its engine still runs");
+        }
 
         #[test]
         fn a_process_is_found_by_name_with_its_folder_and_can_be_ended() {

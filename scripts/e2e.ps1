@@ -99,7 +99,7 @@ Focus-Box; $box.Text = ""
 & $player "$Audio\jarg-01.wav" $Out | Out-Null
 Assert-Focus
 $got = WaitText "" ($Wait + 1000)
-Check "hands-free auto-stops on silence" ($got -match "rank fusion") $got  # small models hear "face" for FAISS
+Check "hands-free auto-stops on silence" ($got -match "dense embeddings and BM25 sparse scores") $got  # the end of the sentence; small models mishear its first words
 
 # 3. Escape cancels: nothing inserted.
 Focus-Box; $box.Text = ""
