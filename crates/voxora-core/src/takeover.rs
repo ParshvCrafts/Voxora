@@ -8,14 +8,29 @@ use std::path::Path;
 /// none; otherwise returns the models that could not come along. Nobody may be using either folder.
 pub fn take_over(old: &Path, new: &Path) -> Result<Option<Vec<String>>, String> {
     let has = |d: &Path, end: &str| DATA.iter().any(|f| d.join(format!("{f}{end}")).exists());
-    // A `.part` left behind means the last try was cut off (power loss), so nothing is in use yet.
-    if !has(old, "") || (has(new, "") && !has(new, ".part")) {
+    if !has(old, "") {
         return Ok(None);
     }
     let err = |what: &str, e: std::io::Error| format!("{what}: {e}");
     std::fs::create_dir_all(new.join("models")).map_err(|e| err("data folder", e))?;
-    for f in DATA.iter().filter(|f| old.join(f).exists()) {
+    // Two quick clicks start Voxora twice: the second waits here, then finds the data in place.
+    let lock = std::fs::File::create(new.join("takeover.lock")).map_err(|e| err("lock", e))?;
+    lock.lock().map_err(|e| err("lock", e))?;
+    // A `.part` left behind means the last try was cut off (power loss), so nothing is in use yet.
+    if has(new, "") && !has(new, ".part") {
+        return Ok(None);
+    }
+    let (here, gone): (Vec<_>, Vec<_>) = DATA.iter().partition(|f| old.join(f).exists());
+    for f in here {
         std::fs::copy(old.join(f), new.join(format!("{f}.part"))).map_err(|e| err(f, e))?;
+    }
+    // Left by a try that was cut off; an old -wal must not meet a newer database.
+    for f in gone {
+        for left in [new.join(f), new.join(format!("{f}.part"))] {
+            if left.exists() {
+                std::fs::remove_file(left).map_err(|e| err(f, e))?;
+            }
+        }
     }
     let mut missed = Vec::new();
     for f in std::fs::read_dir(old.join("models")).into_iter().flatten().flatten() {
@@ -91,6 +106,44 @@ mod tests {
         std::fs::write(new.join("settings.json.part"), "{").unwrap();
         assert_eq!(take_over(&old, &new), Ok(Some(vec![])));
         assert_eq!(std::fs::read_to_string(new.join("settings.json")).unwrap(), "{}");
+    }
+
+    #[test]
+    fn a_second_try_mixes_nothing_from_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        // Between the tries the old version ran and closed its database, so its -wal is gone.
+        std::fs::write(old.join("voxora.db"), "newer").unwrap();
+        std::fs::write(new.join("voxora.db-wal"), "stale").unwrap();
+        std::fs::write(new.join("settings.json.part"), "stale").unwrap();
+        assert_eq!(take_over(&old, &new), Ok(Some(vec![])));
+        assert_eq!(std::fs::read_to_string(new.join("voxora.db")).unwrap(), "newer");
+        for f in ["voxora.db-wal", "settings.json", "settings.json.part"] {
+            assert!(!new.join(f).exists(), "{f}");
+        }
+    }
+
+    #[test]
+    fn two_starts_at_once_take_over_once() {
+        for _ in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+            std::fs::create_dir_all(&old).unwrap();
+            std::fs::write(old.join("voxora.db"), vec![7u8; 4 << 20]).unwrap();
+            std::fs::write(old.join("settings.json"), "{}").unwrap();
+            let start = || {
+                std::thread::scope(|s| {
+                    let both = [s.spawn(|| take_over(&old, &new)), s.spawn(|| take_over(&old, &new))];
+                    both.map(|t| t.join().unwrap())
+                })
+            };
+            let mut got = start();
+            got.sort_by_key(|r| r != &Ok(None));
+            assert_eq!(got, [Ok(None), Ok(Some(vec![]))]);
+            assert!(!new.join("voxora.db.part").exists());
+        }
     }
 
     #[test]
