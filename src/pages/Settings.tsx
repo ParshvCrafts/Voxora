@@ -14,7 +14,7 @@ const SPEECH_MODELS = [
   { file: "ggml-large-v3-turbo-q8_0.bin", label: "Whisper large turbo, best with a GPU" },
   { file: "ggml-small.en-q8_0.bin", label: "Whisper small, English, fast on a CPU" },
   { file: "ggml-small-q8_0.bin", label: "Whisper small, all languages" },
-  { file: PARAKEET, label: "Parakeet, European languages, fastest on a CPU" },
+  { file: PARAKEET, label: "Parakeet, European languages, runs on the CPU" },
 ];
 /** Those from the list below that Parakeet knows. */
 const PARAKEET_LANGUAGES = ["en", "es", "fr", "de", "pt", "it"];
