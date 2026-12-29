@@ -37,7 +37,7 @@ use crate::audio::{self, Audio, Recording};
 use crate::hotkey::{self, HotkeyEvent};
 use crate::inject::{self, PasteOptions};
 use crate::target::{self, Target};
-use crate::winutil;
+use crate::{package, winutil};
 
 /// Live words: the shortest and longest wait between two guesses. In between, the wait is as
 /// long as the last guess took, so a slow engine is used at most half the time but never given up on.
@@ -54,10 +54,22 @@ const GPU_AGAIN: [u64; 4] = [if cfg!(debug_assertions) { 1 } else { 5 }, 15, 45,
 const CARD_W: f64 = 440.0;
 const CARD_H: f64 = 134.0;
 
+/// What an engine computes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gpu {
+    Off,
+    /// The GPU this engine was built for: CUDA in the installer version, Metal on a Mac.
+    Native,
+    /// The Store version: this device in Vulkan's list.
+    Vulkan(usize),
+}
+
 pub struct Paths {
     pub root: PathBuf,
     pub models: PathBuf,
     pub runtime: PathBuf,
+    /// The Store version brings its engines along; Windows runs no others for it.
+    engines: Option<PathBuf>,
     pub cache: PathBuf,
     pub logs: PathBuf,
     pub db: PathBuf,
@@ -71,8 +83,18 @@ impl Paths {
         let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
         #[cfg(target_os = "macos")]
         let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"));
-        let root = base.unwrap_or_else(std::env::temp_dir).join("Voxora");
+        let base = base.unwrap_or_else(std::env::temp_dir);
+        #[cfg(windows)]
+        let (root, engines) = match package::family() {
+            // The folder Windows keeps for this package. Writing to AppData\Local\Voxora instead would
+            // put new files in a hidden place while old ones stay, tearing the history database apart.
+            Some(f) => (base.join("Packages").join(f).join("LocalState").join("Voxora"), package::engines()),
+            None => (base.join("Voxora"), None),
+        };
+        #[cfg(target_os = "macos")]
+        let (root, engines) = (base.join("Voxora"), None);
         Self {
+            engines,
             models: root.join("models"),
             runtime: root.join("runtime"),
             cache: root.join("cache"),
@@ -91,10 +113,13 @@ impl Paths {
         {
             return p;
         }
-        self.runtime.join("whisper").join(runtime_exe("whisper"))
+        self.engine_dir("whisper").join(runtime_exe("whisper"))
     }
     fn llama_exe(&self) -> PathBuf {
-        self.runtime.join("llama").join(runtime_exe("llama"))
+        self.engine_dir("llama").join(runtime_exe("llama"))
+    }
+    fn engine_dir(&self, name: &str) -> PathBuf {
+        self.engines.as_ref().unwrap_or(&self.runtime).join(name)
     }
 }
 
@@ -144,6 +169,12 @@ pub struct EngineStatus {
     pub permission: Option<&'static str>,
     /// Setup is downloading or unpacking; the UI must not start a second one.
     pub installing: bool,
+    /// The Microsoft Store version: it updates itself.
+    pub store: bool,
+    /// The installer version is still there beside the Store version.
+    pub old_version: bool,
+    /// A newer version, if the user asked to be told.
+    pub update: Option<String>,
 }
 
 pub enum Msg {
@@ -174,6 +205,8 @@ pub struct Engine {
     llm: RwLock<OpenAiCompat>,
     status: Mutex<EngineStatus>,
     tier: Mutex<Tier>,
+    /// The Store version: the graphics card's place in Vulkan's list.
+    vulkan: Mutex<Option<usize>>,
     /// The prompt being prepared for the current recording.
     priming: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     inject_lock: tokio::sync::Mutex<()>,
@@ -253,12 +286,18 @@ impl Engine {
         let engine = Arc::new(Self {
             dict: RwLock::new(Arc::new(DictMatcher::new(&settings.dictionary))),
             gesture: Mutex::new(Gesture::new(settings.hotkey.hold_threshold_ms)),
-            asr: RwLock::new(Arc::new(asr_sidecar(&paths, &settings, true))),
+            asr: RwLock::new(Arc::new(asr_sidecar(&paths, &settings, Gpu::Native))),
             llm_server: RwLock::new(None),
             whisper: RwLock::new(WhisperClient::new(settings.asr.port)),
             llm: RwLock::new(OpenAiCompat::new(&llm_endpoint(&settings), &settings.llm.model)),
-            status: Mutex::new(EngineStatus { asr: "stopped".into(), llm: "stopped".into(), ..Default::default() }),
+            status: Mutex::new(EngineStatus {
+                asr: "stopped".into(),
+                llm: "stopped".into(),
+                store: package::is_store(),
+                ..Default::default()
+            }),
             tier: Mutex::default(),
+            vulkan: Mutex::default(),
             priming: Mutex::default(),
             store: Mutex::new(store),
             settings: RwLock::new(settings),
@@ -316,6 +355,7 @@ impl Engine {
         s.paused = hotkey::is_paused();
         s.missing = self.missing_assets();
         s.permission = hotkey::permission_problem();
+        s.old_version = s.store && installer_folder().is_some_and(|d| d.join("voxora.exe").exists());
         s
     }
 
@@ -1021,6 +1061,9 @@ impl Engine {
         *self.llm.write().unwrap() = OpenAiCompat::new(&llm_endpoint(&new), &new.llm.model);
         *self.settings.write().unwrap() = new.clone();
         crate::autostart_sync(&self.app, new.autostart);
+        if old.check_updates != new.check_updates {
+            self.check_for_update();
+        }
         let asr_changed = old.asr != new.asr;
         let llm_changed = old.llm != new.llm;
         if asr_changed || llm_changed {
@@ -1030,7 +1073,7 @@ impl Engine {
                     *me.whisper.write().unwrap() = WhisperClient::new(new.asr.port);
                     let old = std::mem::replace(
                         &mut *me.asr.write().unwrap(),
-                        Arc::new(asr_sidecar(&me.paths, &new, me.on_gpu())),
+                        Arc::new(asr_sidecar(&me.paths, &new, me.gpu())),
                     );
                     old.stop();
                     if me.missing_assets().contains(&"asr-model") {
@@ -1062,6 +1105,31 @@ impl Engine {
             let _ = self.app.emit("settings", ());
         }
         Ok(())
+    }
+
+    /// Once a day, if the user asked to be told about new versions.
+    pub fn watch_for_updates(self: &Arc<Self>) {
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await; // the engines first
+                me.check_for_update();
+                tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+            }
+        });
+    }
+
+    fn check_for_update(self: &Arc<Self>) {
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let wanted = || me.settings().check_updates && !package::is_store();
+            let found = if wanted() { voxora_core::update::check().await } else { Ok(None) };
+            match found {
+                // Switched off while GitHub was answering: then no news either.
+                Ok(new) => me.set_status(|st| st.update = new.filter(|_| wanted())),
+                Err(e) => tracing::info!("no answer about new versions: {e}"),
+            }
+        });
     }
 
     // ───────────────────────── inference servers ─────────────────────────
@@ -1104,7 +1172,7 @@ impl Engine {
             // First: the servers must not be running while their files are replaced.
             place_vc_runtime(&me.app, &me.paths);
             // Setup may have changed the model or the runtime since this was built.
-            let fresh = Arc::new(asr_sidecar(&me.paths, &me.settings(), me.on_gpu()));
+            let fresh = Arc::new(asr_sidecar(&me.paths, &me.settings(), me.gpu()));
             let old = std::mem::replace(&mut *me.asr.write().unwrap(), fresh);
             old.stop();
             let (a, l) = tokio::join!(me.start_asr(), me.start_llm());
@@ -1123,9 +1191,21 @@ impl Engine {
         *self.tier.lock().unwrap() != Tier::Cpu
     }
 
+    fn gpu(&self) -> Gpu {
+        match (self.on_gpu(), *self.vulkan.lock().unwrap()) {
+            (false, _) => Gpu::Off,
+            (true, None) => Gpu::Native,
+            (true, Some(n)) => Gpu::Vulkan(n),
+        }
+    }
+
     async fn detect_hardware(self: &Arc<Self>) -> Tier {
         // nvidia-smi can hang when the driver does; the processor still works then.
-        let asked = tauri::async_runtime::spawn_blocking(hardware_info);
+        let bundled = self.paths.engines.as_ref().map(|_| self.paths.llama_exe());
+        let asked = tauri::async_runtime::spawn_blocking(move || {
+            let hw = hardware_info();
+            if let Some(exe) = bundled { hw.on_vulkan(&vulkan_devices(&exe)) } else { hw }
+        });
         let mut hw = tokio::time::timeout(Duration::from_secs(20), asked)
             .await
             .inspect_err(|_| tracing::warn!("the graphics driver does not answer"))
@@ -1145,6 +1225,7 @@ impl Engine {
             ));
             hw.tier = Tier::Cpu;
         }
+        *self.vulkan.lock().unwrap() = hw.vulkan;
         *self.tier.lock().unwrap() = hw.tier;
         self.set_status(|st| (st.gpu, st.gpu_problem) = (hw.gpu, hw.problem));
         hw.tier
@@ -1189,7 +1270,7 @@ impl Engine {
     /// Run the speech engine without the GPU from now on. Slower, but the words come out.
     async fn asr_to_cpu(self: &Arc<Self>) -> Result<(), String> {
         tracing::warn!("speech engine: continuing on the processor");
-        let cpu = Arc::new(asr_sidecar(&self.paths, &self.settings(), false));
+        let cpu = Arc::new(asr_sidecar(&self.paths, &self.settings(), Gpu::Off));
         let old = std::mem::replace(&mut *self.asr.write().unwrap(), cpu.clone());
         old.stop();
         cpu.ensure_running(Duration::from_secs(90)).await?;
@@ -1216,7 +1297,7 @@ impl Engine {
                 }
                 let mut s = me.settings();
                 s.asr.port = usable_port(s.asr.port);
-                let gpu = Arc::new(asr_sidecar(&me.paths, &s, true));
+                let gpu = Arc::new(asr_sidecar(&me.paths, &s, me.gpu()));
                 let client = WhisperClient::new(s.asr.port);
                 let works = gpu.ensure_running(Duration::from_secs(90)).await.is_ok()
                     && client.transcribe(&vec![0.0; audio::RATE as usize], "en", "").await.is_ok();
@@ -1255,7 +1336,7 @@ impl Engine {
             // Without a GPU the CPU build accepts the GPU flags and starts fine, so the number of
             // slots has to come from the hardware, not from which attempt this is.
             let slots = if self.on_gpu() { pipeline::PARALLEL } else { 1 };
-            let side = Arc::new(llm_sidecar(&self.paths, &s, self.on_gpu(), slots));
+            let side = Arc::new(llm_sidecar(&self.paths, &s, self.gpu(), slots));
             *self.llm_server.write().unwrap() = Some(side.clone());
             server = Some(side.clone());
             if let Err(e) = side.ensure_running(Duration::from_secs(120)).await {
@@ -1264,7 +1345,7 @@ impl Engine {
                 }
                 tracing::warn!("GPU rewrite engine failed ({e}); retrying on CPU");
                 side.stop();
-                let cpu = Arc::new(llm_sidecar(&self.paths, &s, false, 1));
+                let cpu = Arc::new(llm_sidecar(&self.paths, &s, Gpu::Off, 1));
                 *self.llm_server.write().unwrap() = Some(cpu.clone());
                 server = Some(cpu.clone());
                 if let Err(e) = cpu.ensure_running(Duration::from_secs(120)).await {
@@ -1376,7 +1457,7 @@ impl Engine {
                 .filter_map(|id| download::asset(id))
                 .filter(|a| match a.kind {
                     Kind::Model => !self.paths.models.join(a.file).exists(),
-                    Kind::Runtime => !self.paths.runtime.join(runtime_dir(a.id)).join(runtime_exe(a.id)).exists(),
+                    Kind::Runtime => !self.paths.engine_dir(runtime_dir(a.id)).join(runtime_exe(a.id)).exists(),
                 })
                 .collect()
         };
@@ -1568,6 +1649,9 @@ fn link_cuda_runtime(p: &Paths) {
 /// server, where Windows looks first, so an outdated copy in System32 cannot get in the way.
 #[cfg(windows)]
 fn place_vc_runtime(app: &AppHandle, p: &Paths) {
+    if p.engines.is_some() {
+        return; // in the package already, beside each engine
+    }
     let Ok(from) = app.path().resource_dir().map(|d| d.join("vcrt")) else { return };
     let Ok(files) = std::fs::read_dir(&from) else {
         return tracing::warn!("Visual C++ runtime files are missing from {}", from.display());
@@ -1588,17 +1672,12 @@ fn place_vc_runtime(app: &AppHandle, p: &Paths) {
 #[cfg(target_os = "macos")]
 fn place_vc_runtime(_app: &AppHandle, _p: &Paths) {}
 
-/// A model path for a server's command line. whisper.cpp for Windows reads its arguments in the
-/// system's old code page, so it cannot open a path through a user folder like `C:\Users\José`.
-/// Servers run in `runtime/<name>`, so a relative path avoids the user's name.
-fn model_arg(p: &Paths, file: &str) -> String {
-    if cfg!(windows) { format!("..\\..\\models\\{file}") } else { p.models.join(file).display().to_string() }
-}
-
-fn asr_sidecar(p: &Paths, s: &Settings, gpu: bool) -> Sidecar {
+/// Models are named without a folder, and the engines run in the models folder: whisper.cpp for Windows
+/// reads its arguments in the system's old code page, so it cannot open `C:\Users\José\...`.
+fn asr_sidecar(p: &Paths, s: &Settings, gpu: Gpu) -> Sidecar {
     let mut args = vec![
         "-m".into(),
-        model_arg(p, &s.asr.model),
+        s.asr.model.clone(),
         "--host".into(),
         "127.0.0.1".into(),
         "--port".into(),
@@ -1606,13 +1685,17 @@ fn asr_sidecar(p: &Paths, s: &Settings, gpu: bool) -> Sidecar {
         "-nt".into(),
         "--vad".into(),
         "-vm".into(),
-        model_arg(p, "ggml-silero-v6.2.0.bin"),
+        "ggml-silero-v6.2.0.bin".into(),
     ];
-    let on_gpu = gpu && s.asr.use_gpu;
-    if !on_gpu {
-        args.push("-ng".into());
+    let gpu = if s.asr.use_gpu { gpu } else { Gpu::Off };
+    match gpu {
+        Gpu::Off => args.push("-ng".into()),
+        Gpu::Native => {}
+        Gpu::Vulkan(n) => args.extend(["-dev".into(), n.to_string()]),
     }
-    if cfg!(windows) && !(on_gpu && p.runtime.join("whisper").join("ggml-cuda.dll").exists()) {
+    let computes_on_cpu =
+        gpu == Gpu::Off || (gpu == Gpu::Native && !p.runtime.join("whisper").join("ggml-cuda.dll").exists());
+    if cfg!(windows) && computes_on_cpu {
         let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
         args.extend(["-t".into(), hardware::cpu_threads(logical).to_string()]);
     }
@@ -1620,6 +1703,7 @@ fn asr_sidecar(p: &Paths, s: &Settings, gpu: bool) -> Sidecar {
         Spec {
             name: "whisper-server",
             exe: p.whisper_exe(),
+            dir: p.models.clone(),
             args,
             port: s.asr.port,
             health_path: "/health",
@@ -1629,20 +1713,20 @@ fn asr_sidecar(p: &Paths, s: &Settings, gpu: bool) -> Sidecar {
     )
 }
 
-fn llm_sidecar(p: &Paths, s: &Settings, gpu: bool, slots: usize) -> Sidecar {
+fn llm_sidecar(p: &Paths, s: &Settings, gpu: Gpu, slots: usize) -> Sidecar {
     // Long dictations are rewritten in pieces, several at once. The context is shared
     // between slots, so a large dictionary in the prompt still fits. On a CPU the slots would
     // only slow each other down.
     let context = if slots > 1 { 8192 } else { 4096 };
-    let args = vec![
+    let mut args: Vec<String> = vec![
         "-m".into(),
-        model_arg(p, &s.llm.model),
+        s.llm.model.clone(),
         "--host".into(),
         "127.0.0.1".into(),
         "--port".into(),
         s.llm.port.to_string(),
         "-ngl".into(),
-        if gpu { "99".into() } else { "0".into() },
+        if gpu == Gpu::Off { "0".into() } else { "99".into() },
         "-c".into(),
         context.to_string(),
         "-np".into(),
@@ -1650,13 +1734,21 @@ fn llm_sidecar(p: &Paths, s: &Settings, gpu: bool, slots: usize) -> Sidecar {
         "-kvu".into(),
         "--jinja".into(),
         "-fa".into(),
-        "on".into(),
+        // Vulkan cannot do all of it for this model, and "on" would send that part to the processor.
+        if matches!(gpu, Gpu::Vulkan(_)) { "auto".into() } else { "on".into() },
         "--no-webui".into(),
     ];
+    match gpu {
+        Gpu::Vulkan(n) => args.extend(["-dev".into(), format!("Vulkan{n}")]),
+        // Even with no layers on it, llama.cpp would use the first device it finds for long prompts.
+        Gpu::Off if p.engines.is_some() => args.extend(["-dev".into(), "none".into()]),
+        _ => {}
+    }
     Sidecar::new(
         Spec {
             name: "llama-server",
             exe: p.llama_exe(),
+            dir: p.models.clone(),
             args,
             port: s.llm.port,
             health_path: "/health",
@@ -1704,6 +1796,50 @@ pub struct Hardware {
     tier: Tier,
     gpu: Option<String>,
     problem: Option<String>,
+    vulkan: Option<usize>,
+}
+
+impl Hardware {
+    /// The Store version reaches the card through Vulkan: find it in the engine's own list.
+    fn on_vulkan(mut self, devices: &str) -> Self {
+        if self.tier == Tier::Cpu {
+            return self;
+        }
+        let name = self.gpu.as_deref().and_then(|g| g.split(" · ").next()).unwrap_or_default();
+        self.vulkan = hardware::vulkan_device(devices, name);
+        if self.vulkan.is_none() {
+            let problem = Some(format!("Found {name}, but Windows offers no Vulkan for it. Update its driver."));
+            return Self { problem, ..Self::default() };
+        }
+        self
+    }
+}
+
+/// Where the installer version keeps its program and data.
+#[cfg(windows)]
+pub fn installer_folder() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Voxora"))
+}
+#[cfg(target_os = "macos")]
+pub fn installer_folder() -> Option<PathBuf> {
+    None
+}
+
+fn vulkan_devices(llama: &std::path::Path) -> String {
+    let mut cmd = std::process::Command::new(llama);
+    cmd.arg("--list-devices");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    match cmd.output() {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr),
+        Err(e) => {
+            tracing::warn!("cannot list the graphics cards: {e}");
+            String::new()
+        }
+    }
 }
 
 /// "Apple M2 · 16 GB unified memory" on Apple silicon (Metal). Intel Macs get CPU builds.
@@ -1724,7 +1860,7 @@ fn hardware_info() -> Hardware {
         Some(gb) => format!("{chip} · {gb:.0} GB unified memory"),
         None => chip,
     };
-    Hardware { tier, gpu: Some(label), problem: None }
+    Hardware { tier, gpu: Some(label), ..Hardware::default() }
 }
 
 /// "NVIDIA GeForce RTX 4060 Laptop GPU · 4.3 / 8.0 GB", or nothing without an NVIDIA GPU.
@@ -1746,9 +1882,9 @@ fn nvidia_hardware(smi: &str) -> Option<Hardware> {
     Some(match hardware::nvidia_tier(total, driver) {
         Ok(tier) => {
             let gpu = Some(format!("{name} · {:.1} / {:.1} GB", used / 1024.0, total / 1024.0));
-            Hardware { tier, gpu, problem: None }
+            Hardware { tier, gpu, ..Hardware::default() }
         }
-        Err(why) => Hardware { tier: Tier::Cpu, gpu: None, problem: Some(format!("Found {name}, but {why}.")) },
+        Err(why) => Hardware { problem: Some(format!("Found {name}, but {why}.")), ..Hardware::default() },
     })
 }
 
@@ -1776,10 +1912,38 @@ mod tests {
         let p = Paths::new();
         let s = Settings::default();
         let home = p.root.display().to_string();
-        for side in [asr_sidecar(&p, &s, true), asr_sidecar(&p, &s, false), llm_sidecar(&p, &s, true, 4)] {
-            assert!(side.spec.args.iter().all(|a| !a.contains(&home)), "{:?}", side.spec.args);
-            let model = &side.spec.args[1];
-            assert_eq!(side.spec.exe.parent().unwrap().join(model).file_name(), p.models.join(model).file_name());
+        for gpu in [Gpu::Off, Gpu::Native, Gpu::Vulkan(1)] {
+            for side in [asr_sidecar(&p, &s, gpu), llm_sidecar(&p, &s, gpu, 4)] {
+                assert!(side.spec.args.iter().all(|a| !a.contains(&home)), "{:?}", side.spec.args);
+                assert_eq!(side.spec.dir, p.models, "models are named without a folder");
+            }
         }
+    }
+
+    #[test]
+    fn each_engine_is_told_which_card_to_use() {
+        let (mut p, s) = (Paths::new(), Settings::default());
+        p.engines = Some("engines".into());
+        let has = |side: Sidecar, want: &str| {
+            let args = side.spec.args.join(" ");
+            assert!(args.contains(want), "{want:?} is not in {args}");
+        };
+        has(asr_sidecar(&p, &s, Gpu::Vulkan(1)), "-dev 1");
+        has(llm_sidecar(&p, &s, Gpu::Vulkan(1), 4), "-ngl 99");
+        has(llm_sidecar(&p, &s, Gpu::Vulkan(1), 4), "-dev Vulkan1");
+        has(asr_sidecar(&p, &s, Gpu::Off), "-ng");
+        has(llm_sidecar(&p, &s, Gpu::Off, 1), "-dev none");
+        assert!(p.whisper_exe().starts_with("engines") && p.llama_exe().starts_with("engines"));
+    }
+
+    #[test]
+    fn without_vulkan_for_the_card_the_processor_is_used_and_the_user_told() {
+        let card = || nvidia_hardware("NVIDIA GeForce RTX 4060 Laptop GPU, 4403, 8188, 621.40").unwrap();
+        let hw = card().on_vulkan("  Vulkan0: Intel(R) UHD (1 MiB, 1 MiB free)\n  Vulkan1: NVIDIA GeForce RTX 4060 Laptop GPU (1 MiB, 1 MiB free)");
+        assert_eq!((hw.tier, hw.vulkan), (Tier::Gpu, Some(1)));
+        let hw = card().on_vulkan("  Vulkan0: Intel(R) UHD (1 MiB, 1 MiB free)");
+        assert_eq!((hw.tier, hw.vulkan, hw.gpu), (Tier::Cpu, None, None));
+        assert!(hw.problem.unwrap().contains("RTX 4060"));
+        assert!(Hardware::default().on_vulkan("").problem.is_none(), "no card, no complaint");
     }
 }

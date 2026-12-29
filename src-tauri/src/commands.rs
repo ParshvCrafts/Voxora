@@ -122,6 +122,21 @@ pub fn request_permission() {
     hotkey::request_permission();
 }
 
+/// Open one of Voxora's own pages in the browser. The window can only name them, never pass an address.
+#[tauri::command]
+pub fn open_link(which: String) -> Result<(), String> {
+    let url = match which.as_str() {
+        "update" => "https://github.com/ParshvCrafts/Voxora/releases/latest",
+        "report" => "https://github.com/ParshvCrafts/Voxora/issues/new/choose",
+        "privacy" => "https://github.com/ParshvCrafts/Voxora/blob/main/PRIVACY.md",
+        "apps" if cfg!(windows) => "ms-settings:appsfeatures",
+        "microphone" if cfg!(windows) => "ms-settings:privacy-microphone",
+        _ => return Err("unknown link".into()),
+    };
+    let opener = if cfg!(windows) { "explorer.exe" } else { "open" };
+    std::process::Command::new(opener).arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn open_folder(engine: E<'_>, which: String) -> Result<(), String> {
     let p = match which.as_str() {

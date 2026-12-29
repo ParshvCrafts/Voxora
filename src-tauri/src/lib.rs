@@ -10,6 +10,7 @@ mod engine;
 mod hotkey;
 #[cfg_attr(target_os = "macos", path = "mac/inject.rs")]
 mod inject;
+mod package;
 #[cfg_attr(target_os = "macos", path = "mac/target.rs")]
 mod target;
 mod tray;
@@ -32,6 +33,10 @@ pub fn show_main(app: &AppHandle) {
 }
 
 pub fn autostart_sync(app: &AppHandle, enabled: bool) {
+    #[cfg(windows)]
+    if package::is_store() {
+        return package::set_autostart(enabled);
+    }
     let al = app.autolaunch();
     let current = al.is_enabled().unwrap_or(false);
     let res = match (enabled, current) {
@@ -60,17 +65,57 @@ fn init_logging(paths: &Paths) -> tracing_appender::non_blocking::WorkerGuard {
     guard
 }
 
+/// Before the Store version starts: the installer version must not run beside it, and what it saved
+/// comes along once. Returns false if this version should not start.
+#[cfg(windows)]
+fn prepare_store_version(paths: &Paths, at_login: bool) -> bool {
+    if !package::replace_running_installer_version(at_login) {
+        tracing::info!("the installer version keeps running; not starting");
+        return false;
+    }
+    let Some(old) = engine::installer_folder() else { return true };
+    match voxora_core::takeover::take_over(&old, &paths.root) {
+        Ok(None) => true,
+        Ok(Some(missed)) => {
+            tracing::info!(?missed, "took over history, settings and models from the installer version");
+            true
+        }
+        Err(e) => {
+            // Starting anyway would begin an empty history, and the old one would never come along.
+            tracing::error!("takeover from the installer version: {e}");
+            package::tell(&format!(
+                "Voxora could not copy your history and settings from the version you had before. Nothing is lost: \
+                 they are still in\n{}\n\nStart Voxora again to retry. If it keeps failing, please report it.\n\n({e})",
+                old.display()
+            ));
+            false
+        }
+    }
+}
+
 pub fn run() {
-    let _log_guard = init_logging(&Paths::new());
+    let paths = Paths::new();
+    let _log_guard = init_logging(&paths);
     tracing::info!("Voxora {} starting", env!("CARGO_PKG_VERSION"));
     let minimized = std::env::args().any(|a| a == "--minimized");
+    #[cfg(windows)]
+    let minimized = minimized || (package::is_store() && package::started_at_login());
+    #[cfg(windows)]
+    if package::is_store() && !prepare_store_version(&paths, minimized) {
+        return;
+    }
 
     tauri::Builder::default()
         // Voxora uses no raw device events. With tao's default (raw keyboard input registered
         // while a Voxora window has focus), Windows skips our low-level hook for key-downs aimed
         // at our own windows, so the dictation key did nothing inside Voxora.
         .device_event_filter(tauri::DeviceEventFilter::Always)
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // Two versions installed, both started by Windows at login: no reason for a window.
+            if !args.iter().any(|a| a == "--minimized") {
+                show_main(app);
+            }
+        }))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))
         .setup(move |app| {
             // Menu bar app: no Dock icon, and showing the HUD never activates Voxora.
@@ -93,7 +138,15 @@ pub fn run() {
             hotkey::install(engine.hotkey_sink(), &s.hotkey);
             engine.spawn_loop(rx);
             tray::create(&handle)?;
-            autostart_sync(&handle, s.autostart);
+            // The setup page shows this switch; before that nobody has agreed to it.
+            if s.onboarded || !package::is_store() {
+                autostart_sync(&handle, s.autostart);
+            }
+            #[cfg(windows)]
+            if package::is_store() {
+                package::ask_for_microphone();
+            }
+            engine.watch_for_updates();
             engine.start_engines();
             if !minimized || !s.onboarded || !engine.missing_assets().is_empty() {
                 show_main(&handle);
@@ -130,6 +183,7 @@ pub fn run() {
             commands::request_permission,
             commands::quit,
             commands::setup_plan,
+            commands::open_link,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Voxora")

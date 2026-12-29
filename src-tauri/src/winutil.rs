@@ -62,10 +62,10 @@ pub fn reap_orphans() {}
 pub fn mic_blocked() -> Option<&'static str> {
     const KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
     let denied = |root, key: &str| reg_string(root, key, "Value").is_some_and(|v| v.eq_ignore_ascii_case("Deny"));
-    // For the whole PC, for this user, and for desktop apps.
+    // For the whole PC, for this user, and for this app (Store) or all desktop apps (installer).
     (denied(HKEY_LOCAL_MACHINE, KEY)
         || denied(HKEY_CURRENT_USER, KEY)
-        || denied(HKEY_CURRENT_USER, &format!(r"{KEY}\NonPackaged")))
+        || denied(HKEY_CURRENT_USER, &format!(r"{KEY}\{}", crate::package::family().unwrap_or("NonPackaged"))))
     .then_some("Windows blocks the mic: Settings > Privacy.")
 }
 
