@@ -7,6 +7,7 @@
 # -Out: the cable's playback endpoint (its name varies by driver install, e.g. "Speakers (2- VB-Audio Virtual Cable)").
 # -Only: run one part (the long dictation alone plays for about 100 s).
 # "plain": three dictations into an ordinary app (not a terminal, which gets Technical mode), with their times.
+# The sentence needs the AI rewrite, so the times contain everything.
 # To keep test dictations out of your own history and settings, start Voxora with LOCALAPPDATA set to
 # a folder whose Voxora\models and Voxora\runtime are junctions to the real ones.
 param([string]$Audio = "$PSScriptRoot\..\bench\audio", [string]$Out = "CABLE Input",
@@ -137,10 +138,10 @@ if ($Only -eq "plain") {
 $times = foreach ($n in 1, 2, 3) {
   Focus-Box; $box.Text = ""
   [K]::Down($RALT); Pump 400
-  & $player "$Audio\corr-01.wav" $Out | Write-Host
+  & $player "$Audio\corr-02.wav" $Out | Write-Host
   Pump 300; Assert-Focus; [K]::Up($RALT)
   $t0 = Get-Date; $got = WaitText ""; ((Get-Date) - $t0).TotalMilliseconds -as [int]
-  Check "ordinary app, dictation $n" ($got -match "Wednesday" -and $got -notmatch "Tuesday") $got
+  Check "ordinary app, dictation $n" ($got -match "Friday") $got
   Pump 1500
 }
 Write-Host "TIMES release->text: $($times -join ', ') ms"

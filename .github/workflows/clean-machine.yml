@@ -101,6 +101,7 @@ jobs:
             target/debug/examples/play_to_device.exe
             target/debug/examples/lost_gpu_server.exe
             bench/audio/corr-01.wav
+            bench/audio/corr-02.wav
             bench/audio/jarg-01.wav
             bench/audio/fast-02.wav
             bench/audio/math-03.wav

@@ -135,6 +135,14 @@ static NUMBER_CORRECTION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b\d[\d.:,]*(?:\s*(?:%|percent|[ap]\.?m\.?))?,?\s+(?:no,?\s+)?(?:wait|weight|sorry|i mean|actually|make (?:it|that)|rather)[,.]?\s+(\d)")
         .unwrap()
 });
+/// "Tuesday at 2 p.m. Actually no, make it Wednesday at 4:30 p.m." → "Wednesday at 4:30 p.m.": a day corrected
+/// by a day, both with a time or both without. The small rewrite model often keeps both.
+static DAY_CORRECTION: LazyLock<Regex> = LazyLock::new(|| {
+    let day = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day";
+    let time = r"\s+at\s+(?:\d{1,2}(?::\d\d)?(?:\s?[ap]\.?m\b)?|noon|midnight)";
+    let no = r"[.,]{0,2}\s+(?:actually,?\s+no|no,?\s+(?:wait|weight)|wait,?\s+no)[,.]?\s+(?:make\s+(?:it|that)\s+)?(?:on\s+)?";
+    Regex::new(&format!(r"(?i)\b(?:{day}{time}{no}({day}{time})|{day}{no}({day})(\s+at\b)?)")).unwrap()
+});
 static MULTI_SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]{2,}").unwrap());
 static NEW_PARAGRAPH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[,.]?\s*\bnew paragraph\b[,.]?\s*").unwrap());
 static NEW_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[,.]?\s*\bnew line\b[,.]?\s*").unwrap());
@@ -209,6 +217,13 @@ pub fn normalize(raw: &str, dict: &DictMatcher, opts: NormalizeOptions) -> Strin
         s = FLAG.replace_all(&s, "--$1").into_owned();
     }
     s = collapse_stutters(&s);
+    s = DAY_CORRECTION
+        .replace_all(&s, |c: &regex::Captures| match (c.get(1), c.get(2)) {
+            (Some(new), _) => new.as_str().to_string(),
+            (_, Some(new)) => format!("{}{}", new.as_str(), c.get(3).map_or("", |at| at.as_str())),
+            _ => c[0].to_string(),
+        })
+        .into_owned();
     s = NUMBER_CORRECTION.replace_all(&s, "$1").into_owned();
     if opts.spoken_commands {
         s = scratch_that(&s);
@@ -685,6 +700,32 @@ mod tests {
         ] {
             assert_eq!(run(Mode::Technical, same), same);
         }
+    }
+
+    #[test]
+    fn a_corrected_day_leaves_only_the_new_one() {
+        for (said, meant) in [
+            (
+                "Let's schedule the sync for Tuesday at 2 p.m. Actually no, make it Wednesday at 4.30 p.m.",
+                "Let's schedule the sync for Wednesday at 4:30 p.m.",
+            ),
+            ("Send it on Sunday at 3 p.m., no wait, Tuesday at 5 p.m.", "Send it on Tuesday at 5 p.m."),
+            ("We meet on Monday, actually no, on Thursday.", "We meet on Thursday."),
+            ("We meet on Monday, no wait, Thursday at noon.", "We meet on Thursday at noon."),
+        ] {
+            assert_eq!(run(Mode::Clean, said), meant);
+            assert_eq!(run(Mode::Technical, said), meant);
+        }
+        for same in [
+            "It is open on Monday and Tuesday at 2 p.m.",
+            "We meet on Tuesday at 2 p.m., no wait, Wednesday.", // the same time, or none? Not for a rule
+            "Is it Monday? Actually no, Tuesday.",
+            "I leave Monday. Actually, Tuesday is free too.",
+        ] {
+            assert_eq!(run(Mode::Clean, same), same);
+        }
+        let said = "On Monday, actually no, Thursday.";
+        assert_eq!(run(Mode::Verbatim, said), said);
     }
 
     #[test]
