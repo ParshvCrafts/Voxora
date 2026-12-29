@@ -140,7 +140,7 @@ static NUMBER_CORRECTION: LazyLock<Regex> = LazyLock::new(|| {
 static DAY_CORRECTION: LazyLock<Regex> = LazyLock::new(|| {
     let day = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day";
     let time = r"\s+at\s+(?:\d{1,2}(?::\d\d)?(?:\s?[ap]\.?m\b)?|noon|midnight)";
-    let no = r"[.,]{0,2}\s+(?:actually,?\s+no|no,?\s+(?:wait|weight)|wait,?\s+no)[,.]?\s+(?:make\s+(?:it|that)\s+)?(?:on\s+)?";
+    let no = r"[.,]{0,2}\s+(?:actually[,.]?\s+no|no[,.]?\s+(?:wait|weight)|wait[,.]?\s+no)[,.]?\s+(?:make\s+(?:it|that)\s+)?(?:on\s+)?";
     Regex::new(&format!(r"(?i)\b(?:{day}{time}{no}({day}{time})|{day}{no}({day})(\s+at\b)?)")).unwrap()
 });
 static MULTI_SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]{2,}").unwrap());
@@ -710,6 +710,10 @@ mod tests {
                 "Let's schedule the sync for Wednesday at 4:30 p.m.",
             ),
             ("Send it on Sunday at 3 p.m., no wait, Tuesday at 5 p.m.", "Send it on Tuesday at 5 p.m."),
+            (
+                "Let's schedule the sync for Tuesday at 2 p.m., actually. No, make it Wednesday at 4:30 p.m.",
+                "Let's schedule the sync for Wednesday at 4:30 p.m.",
+            ),
             ("We meet on Monday, actually no, on Thursday.", "We meet on Thursday."),
             ("We meet on Monday, no wait, Thursday at noon.", "We meet on Thursday at noon."),
         ] {
