@@ -13,6 +13,7 @@ mod inject;
 mod package;
 #[cfg(windows)]
 mod parakeet;
+mod secrets;
 #[cfg_attr(target_os = "macos", path = "mac/target.rs")]
 mod target;
 mod tray;
@@ -174,6 +175,7 @@ pub fn run() {
                 package::ask_for_microphone();
             }
             engine.watch_for_updates();
+            engine.connect_cloud();
             engine.start_engines();
             let lost_history = engine.status().history_problem.is_some();
             if !minimized || !s.onboarded || !engine.missing_assets().is_empty() || lost_history {
@@ -207,6 +209,9 @@ pub fn run() {
             commands::install,
             commands::restart_engines,
             commands::try_graphics_card,
+            commands::save_api_key,
+            commands::remove_api_key,
+            commands::check_api,
             commands::set_paused,
             commands::open_folder,
             commands::request_permission,

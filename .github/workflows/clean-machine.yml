@@ -110,7 +110,7 @@ jobs:
   windows-new:
     needs: [build-windows, tools-windows]
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 36
     steps: &windows
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -197,6 +197,11 @@ jobs:
           .\target\debug\examples\play_to_device.exe --list
           Get-Process | ? { $_.MainWindowTitle } | select Name, MainWindowTitle | Format-Table
           & .\scripts\e2e.ps1 -Only short -Wait 30000 -Out "Speakers (VB-Audio"; exit $LASTEXITCODE
+      - name: The user's own API key, and this computer taking over when the provider fails
+        if: github.job == 'windows-new'
+        timeout-minutes: 6
+        shell: powershell
+        run: node scripts/e2e-api.mjs 19444 "Speakers (VB-Audio"; exit $LASTEXITCODE
       - name: The graphics card stops working between two dictations
         if: github.job == 'windows-new'
         shell: powershell

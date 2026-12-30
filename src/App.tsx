@@ -61,7 +61,7 @@ export default function App() {
     return () => clearInterval(t);
   }, [loading, reload]);
 
-  // macOS: the user grants Accessibility in System Settings; notice it without a restart.
+  // macOS: the user grants the permission in System Settings; notice it without a restart.
   useEffect(() => {
     if (!status?.permission) return;
     const t = setInterval(() => api.getStatus().then(setStatus).catch(() => {}), 2000);
@@ -123,9 +123,19 @@ export default function App() {
             </button>
           ))}
           <div className="side-foot">
-            Runs on this {IS_MAC ? "Mac" : "PC"}.
-            <br />
-            No account, no cloud.
+            {status.api_host ? (
+              <>
+                Uses your API key at
+                <br />
+                {status.api_host}
+              </>
+            ) : (
+              <>
+                Runs on this {IS_MAC ? "Mac" : "PC"}.
+                <br />
+                No account, no cloud.
+              </>
+            )}
           </div>
         </nav>
         <main className="main">

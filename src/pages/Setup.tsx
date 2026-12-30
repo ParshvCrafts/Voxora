@@ -133,7 +133,7 @@ export default function Setup({ onDone }: { onDone: () => void }) {
       </div>
 
       <Section>
-        <Item name="Works offline" help="After this download, nothing you say ever leaves your computer.">
+        <Item name="Works offline" help="After this download, nothing you say leaves your computer, unless you add your own API key in Settings.">
           <WifiOff size={20} className="muted" />
         </Item>
         <Item name="Verified files" help="Every file is pinned to an exact version and checked with SHA-256.">

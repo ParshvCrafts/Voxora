@@ -4,7 +4,9 @@
 //! - Listen-only: the dictation key and Esc still reach the focused app. A lone Option, Control
 //!   or Command press types nothing, and an active tap that loses Accessibility can freeze input.
 //! - Needs Accessibility permission (which also covers listening). Until it is granted the
-//!   thread polls and creates the tap as soon as it can.
+//!   thread polls and creates the tap as soon as it can. macOS 27.3 moved this permission to
+//!   "System & App Protection Override", where the user can also allow chosen apps only. Then
+//!   `AXIsProcessTrusted` says yes, but the tap gets no keys.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -15,6 +17,8 @@ use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::CFDictionary;
 use core_foundation::runloop::CFRunLoop;
 use core_foundation::string::{CFString, CFStringRef};
+use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
+
 use core_graphics::event::{
     CGEvent, CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
     CallbackResult, EventField,
@@ -118,14 +122,29 @@ unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
     fn AXIsProcessTrustedWithOptions(options: core_foundation::dictionary::CFDictionaryRef) -> bool;
     static kAXTrustedCheckOptionPrompt: CFStringRef;
+    fn CGPreflightPostEventAccess() -> bool;
+    fn CGRequestPostEventAccess() -> bool;
 }
 
 pub fn accessibility_granted() -> bool {
     unsafe { AXIsProcessTrusted() }
 }
 
-/// Shows the system prompt that adds Voxora to Privacy & Security > Accessibility, and opens
-/// that pane so the user can flip the switch.
+/// macOS 27.3 and later: the permission has a page of its own and can be limited to chosen apps.
+fn has_override_page() -> bool {
+    static NEW: OnceLock<bool> = OnceLock::new();
+    *NEW.get_or_init(|| {
+        let v = NSOperatingSystemVersion { majorVersion: 27, minorVersion: 3, patchVersion: 0 };
+        NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(v)
+    })
+}
+
+/// Allowed for chosen apps only.
+pub fn only_chosen_apps() -> bool {
+    has_override_page() && accessibility_granted() && !unsafe { CGPreflightPostEventAccess() }
+}
+
+/// Shows the system prompt that adds Voxora to the list of the permission, and opens that page.
 pub fn request_permission() {
     if !accessibility_granted() {
         // After an update the switch can be on while macOS still means the old version, and turning
@@ -136,6 +155,10 @@ pub fn request_permission() {
         let key = CFString::wrap_under_get_rule(kAXTrustedCheckOptionPrompt);
         let opts = CFDictionary::from_CFType_pairs(&[(key.as_CFType(), CFBoolean::true_value().as_CFType())]);
         AXIsProcessTrustedWithOptions(opts.as_concrete_TypeRef());
+        if has_override_page() {
+            // There is no prompt any more, but this makes the page offer Voxora.
+            CGRequestPostEventAccess();
+        }
     }
     let _ = std::process::Command::new("open")
         .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
@@ -149,10 +172,24 @@ pub fn right_alt_types_characters() -> bool {
 
 /// What is missing for the hotkey and pasting to work, in words for the UI.
 pub fn permission_problem() -> Option<&'static str> {
-    (!accessibility_granted() || !TAP_RUNNING.load(Ordering::Relaxed)).then_some(
+    let ready = accessibility_granted() && TAP_RUNNING.load(Ordering::Relaxed);
+    if only_chosen_apps() {
+        return Some(
+            "Voxora may only work with the apps you chose, so it cannot hear the dictation key. In System Settings > \
+             Privacy & Security > System & App Protection Override, choose Override System Protections for Voxora. If \
+             it is already chosen, quit Voxora and open it again.",
+        );
+    }
+    if ready {
+        return None;
+    }
+    Some(if has_override_page() {
+        "Voxora needs your permission to hear the dictation key and paste. In System Settings > Privacy & Security > \
+         System & App Protection Override, click +, add Voxora and choose Override System Protections, not Choose Apps."
+    } else {
         "Voxora needs Accessibility access to hear the dictation key and paste. Turn it on in System Settings > \
-         Privacy & Security > Accessibility.",
-    )
+         Privacy & Security > Accessibility."
+    })
 }
 
 pub fn install(sink: impl Fn(HotkeyEvent) + Send + Sync + 'static, keys: &HotkeySettings) {

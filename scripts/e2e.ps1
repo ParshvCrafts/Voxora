@@ -6,12 +6,14 @@
 # its microphone set to "CABLE Output"; bench audio generated (scripts/gen-bench-audio.ps1).
 # -Out: the cable's playback endpoint (its name varies by driver install, e.g. "Speakers (2- VB-Audio Virtual Cable)").
 # -Only: run one part (the long dictation alone plays for about 100 s).
+# "once": one dictation; e2e-api.mjs uses it.
 # "plain": three dictations into an ordinary app (not a terminal, which gets Technical mode), with their times.
 # The sentence needs the AI rewrite, so the times contain everything.
 # To keep test dictations out of your own history and settings, start Voxora with LOCALAPPDATA set to
 # a folder whose Voxora\models and Voxora\runtime are junctions to the real ones.
 param([string]$Audio = "$PSScriptRoot\..\bench\audio", [string]$Out = "CABLE Input",
-  [ValidateSet("all", "short", "long", "window", "lostgpu", "plain")][string]$Only = "all",
+  [ValidateSet("all", "short", "long", "window", "lostgpu", "plain", "once")][string]$Only = "all",
+  [string]$Expect = "Friday",   # -Only once: one dictation, and what its text must match ("^$": no text)
   [int]$Wait = 8000)   # how long to wait for the text (ms): raise it on a PC without a GPU
 $ErrorActionPreference = 'Stop'
 if ($Only -eq "plain" -and (Get-Process -Id $PID).ProcessName -eq "powershell") {
@@ -132,6 +134,15 @@ Focus-Box; $box.Text = ""
 Pump 200; Assert-Focus; [K]::Up($RALT)
 $got = WaitText ""
 Check "spoken math rendered" ($got.Contains([string][char]0x00B2)) $got
+}
+
+if ($Only -eq "once") {
+  Focus-Box; $box.Text = ""
+  [K]::Down($RALT); Pump 400
+  & $player "$Audio\corr-02.wav" $Out | Out-Null
+  Pump 300; Assert-Focus; [K]::Up($RALT)
+  $got = WaitText "" $(if ($Expect -eq '^$') { 8000 } else { $Wait })
+  Check "one dictation" ($got -match $Expect) $got
 }
 
 if ($Only -eq "plain") {

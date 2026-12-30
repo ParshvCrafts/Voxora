@@ -49,7 +49,7 @@ impl WhisperClient {
     /// gets the vocabulary prompt.
     pub async fn transcribe(&self, samples: &[f32], language: &str, prompt: &str) -> Result<Transcript, String> {
         let mut text = String::new();
-        for part in split_at_pauses(samples) {
+        for part in split_at_pauses(samples, PART_MIN, PART_MAX) {
             let t = self.transcribe_part(part, language, prompt).await?.text;
             if !text.is_empty() && !t.is_empty() {
                 text.push(' ');
@@ -98,7 +98,7 @@ impl WhisperClient {
     }
 }
 
-const RATE: usize = 16_000;
+pub(super) const RATE: usize = 16_000;
 /// Whisper decodes 30 s windows; stay just inside one.
 const PART_MAX: usize = 28 * RATE;
 /// Look for a pause from here on, so parts are not needlessly short.
@@ -118,18 +118,19 @@ fn window(samples: usize) -> Option<usize> {
     (frames < 1500).then_some(frames)
 }
 
-/// Cut a long recording at its quietest moments, so no word is split. Loses no samples.
-fn split_at_pauses(samples: &[f32]) -> Vec<&[f32]> {
+/// Cut a long recording at its quietest moments, so no word is split. Loses no samples. Every part but
+/// the last has between `min` and `max` samples.
+pub(super) fn split_at_pauses(samples: &[f32], min: usize, max: usize) -> Vec<&[f32]> {
     const PAUSE: usize = RATE / 5; // 200 ms
     let mut parts = Vec::new();
     let mut rest = samples;
-    while rest.len() > PART_MAX {
-        let last = PART_MAX.min(rest.len() - TAIL_MIN) - PAUSE;
+    while rest.len() > max {
+        let last = max.min(rest.len() - TAIL_MIN) - PAUSE;
         let energy = |at: &usize| rest[*at..*at + PAUSE].iter().map(|x| x * x).sum::<f32>();
-        let quietest = (PART_MIN..=last)
+        let quietest = (min..=last)
             .step_by(PAUSE / 4)
             .min_by(|a, b| energy(a).total_cmp(&energy(b)))
-            .expect("PART_MIN is below PART_MAX");
+            .expect("min is well below max");
         let (part, tail) = rest.split_at(quietest + PAUSE / 2);
         parts.push(part);
         rest = tail;
@@ -238,7 +239,7 @@ mod tests {
     #[test]
     fn long_audio_is_cut_inside_pauses() {
         let s = speech(70, &[10.0, 22.5, 27.0, 45.0]);
-        let parts = split_at_pauses(&s);
+        let parts = split_at_pauses(&s, PART_MIN, PART_MAX);
         assert_eq!(parts.concat(), s, "no sample lost or repeated");
         let mut at = 0;
         for p in &parts[..parts.len() - 1] {
@@ -250,17 +251,17 @@ mod tests {
 
     #[test]
     fn part_lengths_stay_in_bounds_for_any_recording() {
-        assert_eq!(split_at_pauses(&[]).len(), 1);
+        assert_eq!(split_at_pauses(&[], PART_MIN, PART_MAX).len(), 1);
         for secs in [1, 27, 28, 29, 31, 47, 59, 600] {
             // One loud tone: no pause anywhere.
             let s = speech(secs, &[]);
-            let parts = split_at_pauses(&s);
+            let parts = split_at_pauses(&s, PART_MIN, PART_MAX);
             assert_eq!(parts.iter().map(|p| p.len()).sum::<usize>(), s.len());
             assert!(parts.iter().all(|p| p.len() <= PART_MAX), "{secs} s");
             assert!(parts.len() == 1 || parts.iter().all(|p| p.len() >= TAIL_MIN), "{secs} s");
         }
         // Flat silence must not panic (NaN-free ordering, all energies equal).
-        assert!(split_at_pauses(&vec![0.0; 60 * RATE]).len() > 1);
+        assert!(split_at_pauses(&vec![0.0; 60 * RATE], PART_MIN, PART_MAX).len() > 1);
     }
 
     /// One request per part, joined in order; a failed part fails the whole transcription so the

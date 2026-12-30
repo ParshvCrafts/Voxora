@@ -115,9 +115,11 @@ fn send_paste() -> Result<(), String> {
     // Command only: a still-held Option would turn this into Option+Command+V ("move" in Finder).
     down.set_flags(CGEventFlags::CGEventFlagCommand);
     up.set_flags(CGEventFlags::CGEventFlagCommand);
-    down.post(CGEventTapLocation::HID);
+    // With permission for chosen apps only, macOS 27.3 drops keys posted at the lowest level.
+    let tap = if crate::hotkey::only_chosen_apps() { CGEventTapLocation::Session } else { CGEventTapLocation::HID };
+    down.post(tap);
     std::thread::sleep(Duration::from_millis(8));
-    up.post(CGEventTapLocation::HID);
+    up.post(tap);
     Ok(())
 }
 

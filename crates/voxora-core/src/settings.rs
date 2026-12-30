@@ -21,6 +21,7 @@ pub struct Settings {
     pub spoken_commands: bool,
     pub asr: AsrSettings,
     pub llm: LlmSettings,
+    pub cloud: CloudSettings,
     pub audio: AudioSettings,
     pub paste: PasteSettings,
     pub history: HistorySettings,
@@ -34,6 +35,15 @@ pub struct Settings {
     pub onboarded: bool,
     /// Setup has fitted the models to this computer once (`hardware::tune`).
     pub tuned: bool,
+}
+
+impl Settings {
+    /// The rewrite engine on this computer has work to do. Not if the provider does the rewriting and
+    /// nothing should take over: then its model needs no download and no memory.
+    pub fn rewrites_here(&self) -> bool {
+        let online_only = self.cloud.enabled && !self.cloud.rewrite_model.trim().is_empty() && !self.cloud.fallback;
+        self.llm.enabled && !online_only
+    }
 }
 
 impl Default for Settings {
@@ -73,6 +83,7 @@ impl Default for Settings {
             spoken_commands: true,
             asr: AsrSettings::default(),
             llm: LlmSettings::default(),
+            cloud: CloudSettings::default(),
             audio: AudioSettings::default(),
             paste: PasteSettings::default(),
             history: HistorySettings::default(),
@@ -165,6 +176,34 @@ impl Default for LlmSettings {
             port: 18080,
             timeout_ms: 2500,
             fast_path_words: 3,
+        }
+    }
+}
+
+/// Speech and rewriting with the user's own key at an online provider. The key itself is in the
+/// credential store of Windows or macOS, never in this file.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CloudSettings {
+    pub enabled: bool,
+    /// Base URL of an OpenAI-compatible API, up to and including `/v1`.
+    pub address: String,
+    /// Empty: speech stays on this computer.
+    pub speech_model: String,
+    /// Empty: rewriting stays on this computer.
+    pub rewrite_model: String,
+    /// The engines on this computer finish what the provider does not.
+    pub fallback: bool,
+}
+
+impl Default for CloudSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            address: "https://api.groq.com/openai/v1".into(),
+            speech_model: "whisper-large-v3-turbo".into(),
+            rewrite_model: "openai/gpt-oss-20b".into(),
+            fallback: true,
         }
     }
 }
@@ -320,6 +359,20 @@ pub fn save(path: &Path, s: &Settings) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rewrite_engine_rests_only_if_nothing_can_need_it() {
+        let mut s = Settings::default();
+        assert!(s.rewrites_here() && !s.cloud.enabled);
+        s.cloud.enabled = true;
+        assert!(s.rewrites_here(), "it takes over when the provider fails");
+        s.cloud.fallback = false;
+        assert!(!s.rewrites_here());
+        s.cloud.rewrite_model = " ".into();
+        assert!(s.rewrites_here(), "only speech goes online");
+        s.llm.enabled = false;
+        assert!(!s.rewrites_here());
+    }
 
     #[test]
     fn roundtrip_and_partial_files_fill_defaults() {

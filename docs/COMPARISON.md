@@ -1,6 +1,6 @@
 # How Voxora compares
 
-Checked 2026-12-29 (open-source apps) and 2026-11-26 (the others) against each project's own site, docs, pricing page or GitHub repository.
+Checked 2026-12-30 (open-source apps) and 2026-11-26 (the others) against each project's own site, docs, pricing page or GitHub repository.
 Prices, limits and star counts change; if something here is out of date, please open an issue.
 "Not documented" means the project's README or site does not mention it, not that it is absent.
 
@@ -30,7 +30,7 @@ Prices, limits and star counts change; if something here is out of date, please 
 | Price | Free | Free | Free (local or own keys); paid hosted tier | Free | Free with weekly word cap; Pro $15/mo | Free local tier; Pro from $8.49/mo | $25 one-time | Free |
 | Windows / macOS / Linux | Yes / beta / no | Yes / yes / yes | Yes / yes / yes | Yes / yes / yes | Yes / yes / no | Yes / yes / yes | No / yes / no | Yes / no / no |
 | Works fully offline | Yes | Yes | Optional | Yes | No ("transcription always happens in the cloud") | Yes, local models | Yes | No (Azure Speech) |
-| AI cleanup | Local LLM, optional, with a guard | Post-processing hook | Local llama.cpp or cloud | Optional, through OpenCode | Cloud | Optional, cloud or own keys | Yes | Copilot+ PCs only |
+| AI cleanup | Local LLM or your own key, optional, with a guard | Post-processing hook | Local llama.cpp or cloud | Optional, through OpenCode | Cloud | Optional, cloud or own keys | Yes | Copilot+ PCs only |
 | Modes per app | Yes | Not documented | Yes, tone rules per app or website | Yes, different steps per app or website | Context-aware (vendor) | Yes | Yes | No |
 | Spoken code, math and LaTeX rules | Built in | Not documented | Not documented | Not documented | Not documented | Not documented | Not documented | No |
 | Custom vocabulary | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No |
@@ -50,7 +50,7 @@ and its [1.12.8 release](https://github.com/OpenWhispr/openwhispr/releases/tag/v
 - **Signed builds:** only the Microsoft Store version of Voxora is signed. The installers are not, so
   Windows SmartScreen and macOS Gatekeeper warn on first run.
 - **Voice control:** Talon and Dragon drive the whole computer by voice; Voxora only dictates.
-- **Cloud accuracy:** cloud services can run larger models than a laptop GPU.
+- **Cloud accuracy:** cloud services can run larger models than a laptop GPU. In Voxora that takes your own API key.
 
 ## Speech recognition model
 
@@ -64,7 +64,7 @@ dictionary prompt and the rules to fix the words that matter most to its users.
 
 We say: free, MIT-licensed dictation for Windows and macOS that runs entirely on your computer,
 including the optional AI rewrite; no account, no cloud, no word limits; spoken code, math and
-LaTeX built in.
+LaTeX built in; your own API key as an option, with the local engines taking over at its limit.
 
 We do not say: the only offline or open-source dictation app; the most accurate; the fastest;
 better than any named product.

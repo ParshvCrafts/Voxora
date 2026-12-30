@@ -5310,7 +5310,7 @@ dependencies = [
 
 [[package]]
 name = "voxora"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "core-foundation 0.10.1",
  "core-graphics",
@@ -5322,6 +5322,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "rubato",
+ "security-framework",
  "serde",
  "serde_json",
  "tauri",
@@ -5339,7 +5340,7 @@ dependencies = [
 
 [[package]]
 name = "voxora-core"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "aho-corasick",
  "flate2",
@@ -5353,6 +5354,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "tracing",
  "zip",
 ]
 

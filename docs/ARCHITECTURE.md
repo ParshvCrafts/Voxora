@@ -43,7 +43,7 @@ flowchart LR
 | Child servers | Kill-on-close job object | PID file, orphans stopped on next launch |
 | whisper-server | Official CUDA/CPU zip, downloaded | Built from source in CI, bundled in `Voxora.app` |
 | Visual C++ runtime for the servers | Shipped with Voxora, copied next to each server | Not needed |
-| Permissions | None | Accessibility (key + paste), Microphone |
+| Permissions | None | Accessibility (key + paste; from macOS 27.3 System & App Protection Override), Microphone |
 
 ## Two Windows versions, one program
 
@@ -88,6 +88,23 @@ formulas and rare names suffer from a short one, and so does a graphics card, wh
 The rewrite prompt depends only on the mode and the user's word list. That lets the server keep what
 it has read: on a processor, reading the prompt again takes longer than writing the answer.
 
+## Your own API key (`engines/cloud.rs`)
+
+Off by default. An OpenAI-compatible provider can do the speech, the rewrite or both. The rest of the
+pipeline is the same, guard included.
+
+- **Order.** The provider is asked first, then the engine on this computer does the same recording or the same
+  piece of text. A recording goes in parts of up to 4 minutes, because free plans count requests; if one part fails, the
+  whole recording is done locally, so the text never has a hole. Live words are always local.
+- **Pauses.** Each failure has a kind (key, limit, offline, slow, server, request) and a pause. At a limit it is as
+  long as the provider asks (`retry-after`, `x-ratelimit-*`); without a connection it doubles from 30 s to 15 min. Speech
+  and rewrites pause separately, because limits are per model. The pill mentions a failure once, Settings show the time.
+- **The key** is in Windows Credential Manager or the macOS keychain (`secrets.rs`), under the server it was
+  saved for. The window can save, test and remove it, but never read it. The client follows no redirects and
+  needs https outside the user's own network. Logs hold the kind of a failure, never the provider's words.
+- **Without the fallback** a failed recording waits for Retry, a failed rewrite gets the rules only, and the local rewrite
+  model is neither downloaded nor loaded.
+
 ## Lifecycle (src-tauri/src/engine.rs)
 
 1. **Key down** → snapshot the foreground app (exe, title, elevation), resolve the mode from app
@@ -119,6 +136,7 @@ it has read: on a processor, reading the prompt again takes longer than writing 
 |---|---|
 | LLM timeout, crash, bad JSON, guard violation | The affected pieces stay as Stage 1 text, the rest is rewritten; llama-server is restarted if unhealthy |
 | No usable NVIDIA GPU (none, under 3.5 GB, or a driver older than 527.41) | CPU builds and small models, chosen once at first setup (`hardware.rs`) |
+| Online provider fails (own API key) | The local engines finish the same recording; the provider is left alone for a while |
 | Port taken by another program | A free port is used instead |
 | GPU out of memory at start | Relaunch the server on CPU (`-ng` / `-ngl 0`) |
 | whisper-server error mid-dictation | Restart once and retry; else keep audio for tray → Retry |
@@ -131,4 +149,4 @@ it has read: on a processor, reading the prompt again takes longer than writing 
 
 The mic opens only while recording. Audio is never written to disk. Context detection reads the
 foreground process name and window title only. Details for users: [PRIVACY.md](../PRIVACY.md). Pasted text is tagged so Windows clipboard history
-and cloud clipboard skip it. Servers bind to `127.0.0.1`. No telemetry.
+and cloud clipboard skip it. Servers bind to `127.0.0.1`. Nothing goes online unless the user adds an API key. No telemetry.

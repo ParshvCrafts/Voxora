@@ -31,6 +31,8 @@ export interface Settings {
     timeout_ms: number;
     fast_path_words: number;
   };
+  /** The user's own key at an online provider. The key itself never reaches the window. */
+  cloud: { enabled: boolean; address: string; speech_model: string; rewrite_model: string; fallback: boolean };
   audio: { device: string | null; hands_free_silence_ms: number; max_recording_secs: number };
   paste: { restore_clipboard: boolean; restore_delay_ms: number };
   history: { enabled: boolean; retention_days: number };
@@ -89,6 +91,12 @@ export interface Status {
   history_problem: string | null;
   /** A newer version, if the user asked to be told. */
   update: string | null;
+  /** There is a saved API key for the provider in the settings. */
+  api_key: boolean;
+  /** The server that gets recordings or texts. Null: everything stays on this computer. */
+  api_host: string | null;
+  /** The provider failed and is left alone until then (milliseconds since 1970). */
+  api_rest: { why: "key" | "limit" | "offline" | "slow" | "server" | "request"; until: number } | null;
 }
 
 /** What setup still has to download on this machine, in bytes. */
@@ -130,10 +138,13 @@ export const api = {
   quit: () => invoke<void>("quit"),
   install: () => invoke<void>("install"),
   tryGraphicsCard: () => invoke<string>("try_graphics_card"),
+  saveApiKey: (address: string, key: string) => invoke<string>("save_api_key", { address, key }),
+  removeApiKey: () => invoke<void>("remove_api_key"),
+  checkApi: () => invoke<string>("check_api"),
   restartEngines: () => invoke<void>("restart_engines"),
   setPaused: (paused: boolean) => invoke<void>("set_paused", { paused }),
   openFolder: (which: "logs" | "data") => invoke<void>("open_folder", { which }),
-  openLink: (which: "update" | "report" | "privacy" | "apps") => invoke<void>("open_link", { which }),
+  openLink: (which: "update" | "report" | "privacy" | "apps" | "groq-keys" | "openai-keys") => invoke<void>("open_link", { which }),
   requestPermission: () => invoke<void>("request_permission"),
 };
 

@@ -8,14 +8,19 @@
 //! text stages). With it, each case's WAV goes through whisper-server first and WER is scored.
 //! `--cpu` does what the app does without a GPU: a longer time limit, a shorter Whisper window where the app uses one, and the prompt is prepared
 //! before the transcript arrives (not timed; in the app it happens while you speak).
+//! `--api https://api.groq.com/openai/v1` measures an online provider instead, with the key from the environment
+//! variable VOXORA_API_KEY and the app's default models (or `--speech-model`, `--rewrite-model`). It waits when
+//! the provider's limit is reached; the waiting is not timed.
 //! Servers must already be running (the app starts them; see docs/BENCHMARKS.md).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use voxora_core::asr_filter;
 use voxora_core::context::{PasteKeys, Profile};
+use voxora_core::engines::cloud::{Cloud, REWRITE_LIMIT, Refusal, Rewriters};
 use voxora_core::engines::llm::OpenAiCompat;
 use voxora_core::engines::whisper::{WhisperClient, decode_wav, vocabulary_prompt};
 use voxora_core::mode::Mode;
@@ -184,7 +189,18 @@ async fn main() {
         voxora_core::hardware::tune(&mut settings, voxora_core::hardware::Tier::Cpu);
     }
     let llm_url = arg("--llm").unwrap_or(settings.llm.endpoint.clone());
-    let llm = (!flag("--no-llm")).then(|| OpenAiCompat::new(&llm_url, "voxora"));
+    let cloud = arg("--api").map(|address| {
+        let mut s = settings.cloud.clone();
+        (s.enabled, s.address) = (true, address);
+        s.speech_model = arg("--speech-model").unwrap_or(s.speech_model);
+        s.rewrite_model = arg("--rewrite-model").unwrap_or(s.rewrite_model);
+        let key = std::env::var("VOXORA_API_KEY").ok();
+        Arc::new(Cloud::new(&s, key.as_deref()).expect("the address or VOXORA_API_KEY cannot be used"))
+    });
+    let llm = (!flag("--no-llm") && cloud.is_none()).then(|| OpenAiCompat::new(&llm_url, "voxora"));
+    let rewriters = Rewriters { cloud: cloud.clone().filter(|_| !flag("--no-llm")), local: llm.clone() };
+    let rewrites = rewriters.cloud.is_some() || llm.is_some();
+    let extra = if cloud.is_some() { REWRITE_LIMIT } else { Duration::ZERO };
     let whisper = WhisperClient::new(arg("--whisper-port").and_then(|p| p.parse().ok()).unwrap_or(settings.asr.port));
 
     if let Some(l) = &llm {
@@ -221,35 +237,49 @@ async fn main() {
                 let bytes = std::fs::read(dir.join(file)).expect("missing case WAV; run scripts/gen-bench-audio.ps1");
                 let (samples, rate) = decode_wav(&bytes).expect("decode wav");
                 assert_eq!(rate, 16_000, "bench WAVs must be 16 kHz");
-                let t = Instant::now();
-                let tr = whisper
-                    .clone()
-                    .suited_to(cpu, c.mode)
-                    .transcribe(&samples, "en", &prompt)
-                    .await
-                    .expect("whisper-server");
+                let mut t = Instant::now();
+                let text = if let Some(cloud) = &cloud {
+                    loop {
+                        t = Instant::now();
+                        match cloud.transcribe(&samples, "en", &terms).await {
+                            Ok(text) => break text,
+                            Err(Refusal::Limit) => wait_for(cloud).await,
+                            Err(why) => panic!("{}", why.words()),
+                        }
+                    }
+                } else {
+                    let whisper = whisper.clone().suited_to(cpu, c.mode);
+                    whisper.transcribe(&samples, "en", &prompt).await.expect("whisper-server").text
+                };
                 row.asr_ms.push(t.elapsed().as_millis() as u64);
-                asr_filter::clean(&tr.text, 10_000).unwrap_or_default()
+                asr_filter::clean(&text, 10_000).unwrap_or_default()
             } else {
                 spoken_words(&c.spoken).split_whitespace().collect::<Vec<_>>().join(" ")
             };
             if let Some(l) = llm.as_ref().filter(|_| cpu && c.mode.uses_llm()) {
                 let _ = l.prime(c.mode, &terms).await;
             }
-            let t = Instant::now();
-            let o = pipeline::process(
-                Request {
-                    raw: &raw,
-                    profile: Profile { mode: c.mode, paste: PasteKeys::CtrlV, terminal_period: true },
-                    dict: &dict,
-                    terms: &terms,
-                    spoken_commands: true,
-                    fast_path_words: settings.llm.fast_path_words,
-                    timeout: Duration::from_millis(settings.llm.timeout_ms),
-                },
-                llm.as_ref(),
-            )
-            .await;
+            let mut t = Instant::now();
+            let ask = || {
+                pipeline::process(
+                    Request {
+                        raw: &raw,
+                        profile: Profile { mode: c.mode, paste: PasteKeys::CtrlV, terminal_period: true },
+                        dict: &dict,
+                        terms: &terms,
+                        spoken_commands: true,
+                        fast_path_words: settings.llm.fast_path_words,
+                        timeout: Duration::from_millis(settings.llm.timeout_ms) + extra,
+                    },
+                    rewrites.then_some(&rewriters),
+                )
+            };
+            let mut o = ask().await;
+            while let Some(cloud) = cloud.as_ref().filter(|c| c.take_news() == Some(Refusal::Limit)) {
+                wait_for(cloud).await;
+                t = Instant::now();
+                o = ask().await;
+            }
             row.text_ms.push(t.elapsed().as_millis() as u64);
             if run == 0 {
                 row.wer = audio.as_ref().filter(|_| !c.spoken.is_empty()).map(|_| wer(&spoken_words(&c.spoken), &raw));
@@ -273,7 +303,7 @@ async fn main() {
 
     // Silence must produce nothing (whisper-server VAD + hallucination filter).
     let silence = match &audio {
-        Some(dir) if dir.join("silence-5s.wav").exists() => {
+        Some(dir) if cloud.is_none() && dir.join("silence-5s.wav").exists() => {
             let (s, _) = decode_wav(&std::fs::read(dir.join("silence-5s.wav")).unwrap()).unwrap();
             let tr = whisper
                 .transcribe(&s, "en", &vocabulary_prompt(&settings.dictionary.terms))
@@ -284,7 +314,7 @@ async fn main() {
         _ => None,
     };
 
-    let mut report = render(&rows, silence, runs, audio.is_some(), llm.is_some());
+    let mut report = render(&rows, silence, runs, audio.is_some(), rewrites);
     if flag("--detail") {
         report += &side_by_side(&rows);
     }
@@ -293,6 +323,15 @@ async fn main() {
         std::fs::write(&out, &report).expect("write report");
         eprintln!("wrote {out}");
     }
+}
+
+/// Until the provider wants to hear from us again. A limit for the day ends the run.
+async fn wait_for(cloud: &Cloud) {
+    let now = std::time::SystemTime::UNIX_EPOCH.elapsed().expect("a clock").as_millis() as u64;
+    let ms = cloud.resting().map_or(0, |r| r.until.saturating_sub(now));
+    assert!(ms < 300_000, "the limit lasts {} minutes", ms / 60_000);
+    eprintln!("limit reached, waiting {ms} ms");
+    tokio::time::sleep(Duration::from_millis(ms + 200)).await;
 }
 
 /// What was said next to what would be pasted, for reading long cases by eye.

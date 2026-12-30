@@ -1,7 +1,7 @@
 # Contributing to Voxora
 
 Thanks for helping. Voxora is a local-first dictation app: hold a key, speak, and clean text
-lands in whatever app you are typing in. Everything runs on the user's own computer, so the
+lands in whatever app you are typing in. Unless users add an API key of their own, everything runs on their computer, so the
 bar for changes is "does it still work offline, privately, and fast?"
 
 ## Ways to help that matter most right now

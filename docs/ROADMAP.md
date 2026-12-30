@@ -16,6 +16,7 @@ What comes next, roughly in order. Want to help with one? Comment on its issue, 
   `inject`, `target`, `winutil`) need Linux versions.
 - **AMD and Intel graphics cards** out of the experimental stage. The Microsoft Store version can test and use
   them; reports from real cards decide when it does so by itself.
+- **Edit by voice.** Select text in any app, hold a key and say what to change ("make this shorter").
 - **More languages.** Whisper large-v3-turbo is multilingual; the rules and rewrite prompts are
   English today.
 - **Live text in the app itself**, using a Text Services Framework service on Windows and an input
@@ -32,6 +33,6 @@ Small, well-scoped, mostly in `crates/voxora-core` (pure Rust, testable without 
 
 ## Not planned
 
-- Cloud transcription or cloud AI by default. An OpenAI-compatible server you run yourself is
-  already supported.
+- Cloud transcription or cloud AI by default. Using your own API key is a choice in Settings, and
+  the engines on your computer stay ready.
 - Accounts, telemetry or analytics.

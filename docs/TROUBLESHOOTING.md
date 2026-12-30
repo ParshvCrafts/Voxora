@@ -26,6 +26,17 @@ Settings → General → **Logs** opens the folder. Set `VOXORA_LOG=debug` for m
 | "Windows protected your PC" when you run the installer | The installer is not signed, and Windows warns about every program it has not seen many people download. | "More info → Run anyway", or use the [Microsoft Store version](https://apps.microsoft.com/detail/9PJ43B6CWRXB). |
 | Text lands in the wrong window | Voxora pastes into whatever has focus at the moment the text is ready. | Keep focus in the target until the pill disappears (typically < 1 s). |
 
+## Your own API key
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Pill says "API limit reached. Finished here." | Your key has no requests or budget left for now. Your computer did the work. | Nothing. Voxora asks the provider again when the limit ends; Settings → Your own API key shows the time. |
+| Pill says "API key refused" | The key was deleted, or may not use this model. | Settings → Your own API key → **Remove**, then save a new key. |
+| Pill says "API request refused" | Most often a model name the provider does not have. | Check both names; **Test** lists the ones it does not know. |
+| "No API connection" or "API too slow" | No internet, or the provider is down. | Nothing. Voxora tries again after 30 seconds, then less and less often. |
+| Slow after "Finished here." | Without a graphics card your computer needs a few seconds. | Settings → Speech and rewriting: smaller models are faster. |
+| A message says the address needs https:// | Without it others on the way could read your key. | Use https://. Only addresses in your own network may use http://. |
+
 ## Recovering text
 Every dictation is saved to `%LOCALAPPDATA%\Voxora\voxora.db` *before* it is pasted. If a paste
 was missed: **Ctrl+Alt+V** pastes the last dictation, or open **History** and click Copy.
@@ -37,6 +48,7 @@ If transcription itself failed, tray → **Retry failed recording** re-runs the 
 |---|---|---|
 | "Voxora can't be opened because Apple cannot check it" | The app is ad-hoc signed, not notarized (notarization needs a paid Apple account). | Open it once, close the dialog, then System Settings > Privacy & Security > scroll down > **Open Anyway**. Or in Terminal: `xattr -dr com.apple.quarantine /Applications/Voxora.app` |
 | Banner "One permission to go", or the key does nothing | Voxora needs Accessibility to hear the dictation key and to press Command+V for you. | Click **Open System Settings** in the banner and turn Voxora on under Accessibility. The banner disappears within two seconds. |
+| The same on macOS 27.3 or later | Apple moved this permission to a page called System & App Protection Override. | Click **Open System Settings** in the banner, then **+**, add Voxora and choose **Override System Protections**. With **Choose Apps** macOS does not let Voxora hear the dictation key. If the banner stays, quit Voxora and open it again. |
 | Accessibility switch is on but the key still does nothing after an update | macOS ties the permission to the exact build, and each update is a new build. | Click **Open System Settings** in Voxora's banner. It removes the old entry, so you can turn Voxora on again. |
 | Pill says "Secure input is on: press Command+V" | A password field, or a terminal with Secure Keyboard Entry enabled, blocks synthetic keystrokes. | Press Command+V yourself. In Terminal or iTerm2, turn off Secure Keyboard Entry in the app menu if you want automatic pasting. |
 | No sound from the mic | Microphone permission was denied on first use. | System Settings > Privacy & Security > Microphone > turn on Voxora. |

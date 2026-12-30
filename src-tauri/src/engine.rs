@@ -20,6 +20,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use voxora_core::asr_filter;
 use voxora_core::context::{AppContext, Profile, resolve};
+use voxora_core::engines::cloud::{self, Cloud, Rewriters};
 use voxora_core::engines::download::{self, Asset, Kind};
 use voxora_core::engines::llm::OpenAiCompat;
 use voxora_core::engines::sidecar::{Sidecar, Spec, usable_port, with_repairs};
@@ -30,14 +31,14 @@ use voxora_core::live::Live;
 use voxora_core::mode::Mode;
 use voxora_core::normalize::DictMatcher;
 use voxora_core::pipeline::{self, Path};
-use voxora_core::settings::{self, LlmSettings, Settings};
+use voxora_core::settings::{self, CloudSettings, LlmSettings, Settings};
 use voxora_core::store::{Status as RowStatus, Store};
 
 use crate::audio::{self, Audio, Recording};
 use crate::hotkey::{self, HotkeyEvent};
 use crate::inject::{self, PasteOptions};
 use crate::target::{self, Target};
-use crate::{package, winutil};
+use crate::{package, secrets, winutil};
 
 /// Live words: the shortest and longest wait between two guesses. In between, the wait is as
 /// long as the last guess took, so a slow engine is used at most half the time but never given up on.
@@ -201,6 +202,12 @@ pub struct EngineStatus {
     pub history_problem: Option<String>,
     /// A newer version, if the user asked to be told.
     pub update: Option<String>,
+    /// There is a saved API key for the provider in the settings.
+    pub api_key: bool,
+    /// The server that gets recordings or texts, with the user's own key. None: everything stays here.
+    pub api_host: Option<String>,
+    /// The provider failed and is left alone for a while.
+    pub api_rest: Option<cloud::Rest>,
 }
 
 pub enum Msg {
@@ -229,6 +236,9 @@ pub struct Engine {
     llm_server: RwLock<Option<Arc<Sidecar>>>,
     whisper: RwLock<WhisperClient>,
     llm: RwLock<OpenAiCompat>,
+    /// The online provider, if the user has turned it on and saved a key.
+    cloud: RwLock<Option<Arc<Cloud>>>,
+    cloud_change: Mutex<()>,
     status: Mutex<EngineStatus>,
     tier: Mutex<Tier>,
     /// The Store version: the graphics card's place in Vulkan's list.
@@ -324,6 +334,8 @@ impl Engine {
             llm_server: RwLock::new(None),
             whisper: RwLock::new(WhisperClient::new(settings.asr.port)),
             llm: RwLock::new(OpenAiCompat::new(&llm_endpoint(&settings), &settings.llm.model)),
+            cloud: RwLock::default(),
+            cloud_change: Mutex::default(),
             status: Mutex::new(EngineStatus {
                 asr: "stopped".into(),
                 llm: "stopped".into(),
@@ -392,6 +404,9 @@ impl Engine {
         s.paused = hotkey::is_paused();
         s.missing = self.missing_assets();
         s.permission = hotkey::permission_problem();
+        if let Some(c) = self.cloud.read().unwrap().as_ref() {
+            (s.api_host, s.api_rest) = (c.host(), c.resting());
+        }
         s.old_version = s.store && installer_folder().is_some_and(|d| d.join("voxora.exe").exists());
         s
     }
@@ -569,7 +584,8 @@ impl Engine {
         if s.asr.live_preview {
             self.spawn_live(id);
         }
-        if s.llm.enabled && profile.mode.uses_llm() {
+        let online = self.cloud().is_some_and(|c| c.rewrites_now());
+        if s.rewrites_here() && profile.mode.uses_llm() && !online {
             self.prime_llm(profile.mode, s.dictionary.terms.clone());
         }
         let tx = self.tx.clone();
@@ -774,26 +790,32 @@ impl Engine {
             return self.overlay_hide_after(900);
         }
         let s = self.settings();
-        let asr = self.asr.read().unwrap().clone();
-        if !asr.healthy().await {
-            self.overlay("processing", Some("Loading speech model…".into()), false);
-            if let Err(e) = self.start_asr().await {
-                tracing::error!("speech engine unavailable: {e}");
-                *self.failed_audio.lock().unwrap() = Some((rec, target, profile));
-                self.overlay("error", Some("Speech engine stopped. Restart it in Settings.".into()), false);
-                return self.overlay_hide_after(3500);
+        let cloud = self.cloud();
+        let t_asr = Instant::now();
+        let mut heard = None;
+        if let Some(c) = cloud.as_ref().filter(|c| c.does_speech()) {
+            match c.transcribe(&rec.samples, &s.asr.language, &s.dictionary.terms).await {
+                Ok(t) => heard = Some(t),
+                Err(why) if !s.cloud.fallback => {
+                    c.take_news();
+                    self.set_status(|_| {}); // the settings page shows the pause
+                    *self.failed_audio.lock().unwrap() = Some((rec, target, profile));
+                    self.overlay("error", Some(format!("{}. Retry from the tray.", why.words())), false);
+                    return self.overlay_hide_after(3500);
+                }
+                Err(_) => {} // the engine on this computer does the same recording
             }
         }
-        let prompt = vocabulary_prompt(&s.dictionary.terms);
-        let t_asr = Instant::now();
-        let text = match self.transcribe(&rec.samples, mode, &s.asr.language, &prompt).await {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::error!("transcription failed for good: {e}");
-                *self.failed_audio.lock().unwrap() = Some((rec, target, profile));
-                self.overlay("error", Some("Couldn't transcribe. Retry from the tray.".into()), false);
-                return self.overlay_hide_after(3500);
-            }
+        let text = match heard {
+            Some(t) => t,
+            None => match self.transcribe_here(&rec.samples, mode, &s).await {
+                Ok(t) => t,
+                Err(message) => {
+                    *self.failed_audio.lock().unwrap() = Some((rec, target, profile));
+                    self.overlay("error", Some(message.into()), false);
+                    return self.overlay_hide_after(3500);
+                }
+            },
         };
         let asr_ms = t_asr.elapsed().as_millis() as i64;
         let Some(raw) = asr_filter::clean(&text, rec.speech_ms) else {
@@ -809,7 +831,7 @@ impl Engine {
         };
 
         let dict = self.dict.read().unwrap().clone();
-        let llm = self.llm.read().unwrap().clone();
+        let (rewriters, timeout) = self.rewriters(&s, s.llm.timeout_ms);
         let use_llm = s.llm.enabled && mode.uses_llm();
         let outcome = pipeline::process(
             pipeline::Request {
@@ -819,9 +841,9 @@ impl Engine {
                 terms: &s.dictionary.terms,
                 spoken_commands: s.spoken_commands,
                 fast_path_words: s.llm.fast_path_words,
-                timeout: Duration::from_millis(s.llm.timeout_ms),
+                timeout,
             },
-            use_llm.then_some(&llm),
+            use_llm.then_some(&rewriters),
         )
         .await;
         if let Some(side) = self.llm_server.read().unwrap().as_ref() {
@@ -836,10 +858,12 @@ impl Engine {
                 String::new()
             };
             tracing::warn!("rewrite fallback{part}: {kind}");
-            if why.starts_with("llm error") {
+            // A fault of the provider says nothing about the engine here.
+            let here = !why.contains(cloud::ONLINE);
+            if why.starts_with("llm error") && here {
                 self.llm_errors.fetch_add(1, Ordering::SeqCst);
             }
-            if why.starts_with("llm error") || why.starts_with("timeout") {
+            if (why.starts_with("llm error") && here) || why.starts_with("timeout") {
                 self.heal_llm();
             }
         }
@@ -878,7 +902,16 @@ impl Engine {
             }
             return;
         }
+        let news = cloud.and_then(|c| c.take_news());
+        if news.is_some() {
+            self.set_status(|_| {}); // the settings page shows the pause
+        }
         match status {
+            RowStatus::Inserted if let Some(why) = news => {
+                let who = if s.cloud.fallback { "Finished here." } else { "Cleaned without AI." };
+                self.overlay("notice", Some(format!("{}. {who}", why.words())), false);
+                self.overlay_hide_after(3000);
+            }
             RowStatus::Inserted => {
                 self.overlay("done", None, false);
                 self.overlay_hide_after(350);
@@ -902,6 +935,28 @@ impl Engine {
                 self.overlay_hide_after(3000);
             }
         }
+    }
+
+    /// With the speech engine on this computer. The error is for the user.
+    async fn transcribe_here(
+        self: &Arc<Self>,
+        samples: &[f32],
+        mode: Mode,
+        s: &Settings,
+    ) -> Result<String, &'static str> {
+        let asr = self.asr.read().unwrap().clone();
+        if !asr.healthy().await {
+            self.overlay("processing", Some("Loading speech model…".into()), false);
+            if let Err(e) = self.start_asr().await {
+                tracing::error!("speech engine unavailable: {e}");
+                return Err("Speech engine stopped. Restart it in Settings.");
+            }
+        }
+        let prompt = vocabulary_prompt(&s.dictionary.terms);
+        self.transcribe(samples, mode, &s.asr.language, &prompt).await.map_err(|e| {
+            tracing::error!("transcription failed for good: {e}");
+            "Couldn't transcribe. Retry from the tray."
+        })
     }
 
     /// Transcribe, and get the engine going again if it fails: restart it, then do without the GPU.
@@ -1059,7 +1114,7 @@ impl Engine {
         let d = self.store(|st| st.get(id)).map_err(|e| e.to_string())?.ok_or("not found")?;
         let s = self.settings();
         let dict = self.dict.read().unwrap().clone();
-        let llm = self.llm.read().unwrap().clone();
+        let (rewriters, timeout) = self.rewriters(&s, s.llm.timeout_ms.max(4000));
         let profile = Profile { mode, paste: Default::default(), terminal_period: true };
         let o = pipeline::process(
             pipeline::Request {
@@ -1069,12 +1124,92 @@ impl Engine {
                 terms: &s.dictionary.terms,
                 spoken_commands: s.spoken_commands,
                 fast_path_words: s.llm.fast_path_words,
-                timeout: Duration::from_millis(s.llm.timeout_ms.max(4000)),
+                timeout,
             },
-            (s.llm.enabled && mode.uses_llm()).then_some(&llm),
+            (s.llm.enabled && mode.uses_llm()).then_some(&rewriters),
         )
         .await;
         Ok(o.text)
+    }
+
+    // ───────────────────────── the user's own API key ─────────────────────────
+
+    fn cloud(&self) -> Option<Arc<Cloud>> {
+        self.cloud.read().unwrap().clone()
+    }
+
+    /// Who rewrites, and how long all of them together may take.
+    fn rewriters(&self, s: &Settings, local_ms: u64) -> (Rewriters, Duration) {
+        let cloud = self.cloud();
+        let online = cloud.as_ref().is_some_and(|c| c.rewrites_now());
+        let local = s.rewrites_here().then(|| self.llm.read().unwrap().clone());
+        let extra = if online { cloud::REWRITE_LIMIT } else { Duration::ZERO };
+        (Rewriters { cloud, local }, Duration::from_millis(local_ms) + extra)
+    }
+
+    /// Read the key for the address in the settings and use it from now on. In the background: macOS may
+    /// ask the user first. Until then everything is done on this computer.
+    pub fn connect_cloud(self: &Arc<Self>) {
+        *self.cloud.write().unwrap() = None;
+        let me = self.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _one_at_a_time = me.cloud_change.lock().unwrap();
+            let s = me.settings().cloud;
+            let key = match cloud::key_name(&s.address) {
+                Ok(server) if s.enabled => secrets::read(&me.app.config().identifier, &server)
+                    .inspect_err(|e| tracing::error!("cannot read the API key: {e}"))
+                    .ok()
+                    .flatten(),
+                _ => None,
+            };
+            let new = Cloud::new(&s, key.as_deref()).map(Arc::new);
+            {
+                // The settings may have changed meanwhile; then the next one in line connects.
+                let mut slot = me.cloud.write().unwrap();
+                if me.settings().cloud == s {
+                    *slot = new;
+                }
+            }
+            me.set_status(|st| st.api_key = key.is_some());
+        });
+    }
+
+    /// Try the key and keep it, unless the provider refuses it.
+    pub async fn save_api_key(self: &Arc<Self>, address: &str, key: String) -> Result<String, String> {
+        let s = self.settings().cloud;
+        let server = cloud::key_name(&s.address)?;
+        if cloud::key_name(address)? != server {
+            return Err("The address has not been saved yet.".into());
+        }
+        let key = key.trim().to_string();
+        if key.is_empty() || key.len() > 1000 || !key.chars().all(|c| c.is_ascii_graphic()) {
+            return Err("This does not look like an API key.".into());
+        }
+        let trial = Cloud::new(&CloudSettings { enabled: true, ..s }, Some(&key)).ok_or("This key cannot be used.")?;
+        let answer = trial.check().await;
+        if let Err((cloud::Refusal::Key, _)) = answer {
+            return Err("The provider refused this key. It was not saved.".into());
+        }
+        let app = self.app.config().identifier.clone();
+        let saved = tauri::async_runtime::spawn_blocking(move || secrets::write(&app, &server, &key)).await;
+        saved.map_err(|e| e.to_string())?.map_err(|e| format!("The key could not be saved: {e}"))?;
+        self.connect_cloud();
+        Ok(answer.unwrap_or_else(|(_, problem)| format!("Key saved, but not tested. {problem}")))
+    }
+
+    pub async fn remove_api_key(self: &Arc<Self>) -> Result<(), String> {
+        let server = cloud::key_name(&self.settings().cloud.address)?;
+        let app = self.app.config().identifier.clone();
+        let gone = tauri::async_runtime::spawn_blocking(move || secrets::delete(&app, &server)).await;
+        self.connect_cloud();
+        gone.map_err(|e| e.to_string())?.map_err(|e| format!("The key could not be removed: {e}"))
+    }
+
+    pub async fn check_api(self: &Arc<Self>) -> Result<String, String> {
+        let cloud = self.cloud().ok_or("Save a key first.")?;
+        let answer = cloud.check().await.map_err(|(_, problem)| problem);
+        self.set_status(|_| {});
+        answer
     }
 
     // ───────────────────────── settings ─────────────────────────
@@ -1104,6 +1239,9 @@ impl Engine {
         self.gesture.lock().unwrap().hold_threshold_ms = new.hotkey.hold_threshold_ms;
         *self.llm.write().unwrap() = OpenAiCompat::new(&llm_endpoint(&new), &new.llm.model);
         *self.settings.write().unwrap() = new.clone();
+        if old.cloud != new.cloud {
+            self.connect_cloud();
+        }
         crate::autostart_sync(&self.app, &new);
         if old.check_updates != new.check_updates {
             self.check_for_update();
@@ -1117,7 +1255,7 @@ impl Engine {
             return Ok(());
         }
         let asr_changed = old.asr != new.asr;
-        let llm_changed = old.llm != new.llm;
+        let llm_changed = old.llm != new.llm || old.rewrites_here() != new.rewrites_here();
         if asr_changed || llm_changed {
             let me = self.clone();
             tauri::async_runtime::spawn(async move {
@@ -1198,7 +1336,7 @@ impl Engine {
         if !self.paths.models.join("ggml-silero-v6.2.0.bin").exists() {
             v.push("silero-vad");
         }
-        if s.llm.enabled && s.llm.managed {
+        if s.rewrites_here() && s.llm.managed {
             if !self.paths.llama_exe().exists() {
                 v.push("llama-runtime");
             }
@@ -1394,7 +1532,7 @@ impl Engine {
     async fn start_llm(self: &Arc<Self>) -> Result<(), String> {
         let _one_at_a_time = self.llm_start.lock().await;
         let s = self.settings();
-        if !s.llm.enabled {
+        if !s.rewrites_here() {
             if let Some(old) = self.llm_server.write().unwrap().take() {
                 old.stop();
             }
@@ -1599,7 +1737,7 @@ impl Engine {
             let _ = self.app.emit("settings", ());
         }
         let (mut todo, rewrite) = self.setup_todo();
-        if s.llm.enabled && s.llm.managed {
+        if s.rewrites_here() && s.llm.managed {
             todo.extend(rewrite);
         }
         // Fail up front with a clear message instead of an OS error gigabytes in. A runtime
@@ -1917,6 +2055,9 @@ fn validate(s: &Settings) -> Result<(), String> {
     }
     if !(300..=10_000).contains(&s.audio.hands_free_silence_ms) {
         return Err("Hands-free silence must be between 300 and 10000 ms".into());
+    }
+    if s.cloud.enabled {
+        cloud::check_address(&s.cloud.address)?;
     }
     if s.asr.port == s.llm.port {
         return Err("Speech and rewrite servers need different ports".into());

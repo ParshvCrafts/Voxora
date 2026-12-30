@@ -6,7 +6,7 @@
 
 <p align="center">
   Hold a key, speak, let go. Clean text appears in whatever app you're typing in.<br>
-  Speech recognition and AI cleanup run on your own computer. No account, no subscription, no audio leaves your machine.
+  Speech recognition and AI cleanup run on your own computer. No account, no subscription, and no audio leaves your machine unless you add your own API key.
 </p>
 
 <p align="center">
@@ -20,7 +20,8 @@
 </p>
 
 Voxora is free, MIT-licensed dictation for Windows and macOS that runs entirely on your
-computer, including the optional AI rewrite: no account, no cloud, no word limits. It is built for
+computer, including the optional AI rewrite: no account, no cloud, no word limits. On a slow
+computer you can use your own API key instead, and never get cut off at its limit. It is built for
 people who dictate into code editors, AI chats and LaTeX as often as into email: it keeps
 `snake_case` identifiers intact, knows that "FAISS" is not "phaistense", resolves "Tuesday at
 2, actually no, Wednesday" to Wednesday, and turns *"sigma from i equals 1 to n of x sub i"*
@@ -54,6 +55,10 @@ sources: [docs/COMPARISON.md](docs/COMPARISON.md).
 - **Your exact words, always.** History has the final text and the exact transcript side by side.
   Copy either one, or both with labels for an AI assistant, or press Ctrl+Alt+R to paste the exact
   words of the last dictation.
+- **Your own API key, if you want one.** Off by default. With a key from Groq (which has a free plan), OpenAI or
+  any OpenAI-compatible service, that service does the speech recognition, the rewrite, or both. If
+  the limit is reached or the connection drops, the engines on your computer finish the same
+  recording. The guard checks online rewrites too.
 - **Nothing gets lost.** Every transcript is saved to SQLite before it is pasted (unless you turn
   history off). Your clipboard
   (text or image) comes back after the paste. If the target blocks synthetic keystrokes (admin
@@ -151,6 +156,8 @@ Settings. Closing the window keeps it running in the tray; **Settings > Quit Vox
 3. Voxora lives in the menu bar. The Home page shows **One permission to go**: click
    **Open System Settings** and turn Voxora on under **Accessibility**. That single permission
    lets it hear the dictation key and press Command+V for you. Allow the microphone when asked.
+   From macOS 27.3 the page is called **System & App Protection Override**: click **+**, add Voxora
+   and choose **Override System Protections**, not **Choose Apps**.
 4. Click **Download and start** (about 3.6 GB, or 2.2 GB on a Mac with 8 GB of memory), then hold **Right Option**, speak, let go.
 
 ### Shortcuts
@@ -173,8 +180,8 @@ Settings) and it asks GitHub once a day and shows a note on the Home page.
 Download the new installer from [Releases](https://github.com/ParshvCrafts/Voxora/releases) and
 run it over the current install; models, history and settings are kept. Your version is shown
 under **Settings > About**. On macOS, replace the app in Applications, then click
-**Open System Settings** in Voxora's banner and turn Voxora on again under **Accessibility** (macOS
-ties the permission to the exact app build).
+**Open System Settings** in Voxora's banner and turn Voxora on again under **Accessibility** (from
+macOS 27.3: **System & App Protection Override**), because macOS ties the permission to the exact app build.
 
 ### Uninstalling
 
@@ -208,7 +215,7 @@ Models and runtimes are not in the repo; the app downloads them on first run int
   and checks the text that lands in TextEdit, including a self-correction.
 - **The real app, end to end,** on an RTX 4060 laptop: push-to-talk, hands-free, cancel, silence,
   self-corrections, spoken math, clipboard restore and long dictations ([script](scripts/e2e.ps1)).
-- **More than 150 automated tests** for the text pipeline, math parser, guard, storage and downloads.
+- **More than 200 automated tests** for the text pipeline, math parser, guard, storage and downloads.
   They run on Windows for every change, and the shared ones on macOS too.
 
 The macOS version is a beta: it has passed automated tests, and reports from real Macs are

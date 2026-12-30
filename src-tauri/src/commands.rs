@@ -117,6 +117,25 @@ pub async fn try_graphics_card(engine: E<'_>) -> Result<String, String> {
     e.try_graphics_card().await
 }
 
+/// `address`: what the window shows, so a key never goes to a server the user did not see.
+#[tauri::command]
+pub async fn save_api_key(engine: E<'_>, address: String, key: String) -> Result<String, String> {
+    let e = engine.inner().clone();
+    e.save_api_key(&address, key).await
+}
+
+#[tauri::command]
+pub async fn remove_api_key(engine: E<'_>) -> Result<(), String> {
+    let e = engine.inner().clone();
+    e.remove_api_key().await
+}
+
+#[tauri::command]
+pub async fn check_api(engine: E<'_>) -> Result<String, String> {
+    let e = engine.inner().clone();
+    e.check_api().await
+}
+
 #[tauri::command]
 pub fn set_paused(app: tauri::AppHandle, paused: bool) {
     hotkey::set_paused(paused);
@@ -135,6 +154,8 @@ pub fn open_link(which: String) -> Result<(), String> {
         "update" => "https://github.com/ParshvCrafts/Voxora/releases/latest",
         "report" => "https://github.com/ParshvCrafts/Voxora/issues/new/choose",
         "privacy" => "https://github.com/ParshvCrafts/Voxora/blob/main/PRIVACY.md",
+        "groq-keys" => "https://console.groq.com/keys",
+        "openai-keys" => "https://platform.openai.com/api-keys",
         "apps" if cfg!(windows) => "ms-settings:appsfeatures",
         "webview2" => "https://go.microsoft.com/fwlink/p/?LinkId=2124703",
         "microphone" if cfg!(windows) => "ms-settings:privacy-microphone",

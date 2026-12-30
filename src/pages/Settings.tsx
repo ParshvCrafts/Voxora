@@ -3,6 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { Flag, FolderOpen, Power, RefreshCw, ShieldCheck } from "lucide-react";
 import { useApp } from "../App";
 import { Item, PageHead, Range, Section, Toggle } from "../components/ui";
+import OwnKey from "../components/OwnKey";
 import { api, IS_MAC, keyLabel, MOD } from "../lib/api";
 
 const PARAKEET = "ggml-parakeet-tdt-0.6b-v3-q8_0.bin";
@@ -261,6 +262,8 @@ export default function SettingsPage() {
         )}
       </Section>
 
+      <OwnKey />
+
       <Section title="Clipboard and privacy">
         <Item name="Put my clipboard back" help="Whatever you had copied returns right after the paste.">
           <Toggle label="Put my clipboard back" checked={s.paste.restore_clipboard} onChange={(v) => update((x) => (x.paste.restore_clipboard = v))} />
@@ -320,7 +323,7 @@ export default function SettingsPage() {
       </Section>
 
       <Section title="About">
-        <Item name={`Voxora${version ? ` ${version}` : ""}`} help="Free and open source. Everything runs on this computer.">
+        <Item name={`Voxora${version ? ` ${version}` : ""}`} help={`Free and open source. ${status.api_host ? `Uses your API key at ${status.api_host}.` : "Everything runs on this computer."}`}>
           <button className="btn" onClick={() => api.quit()}>
             <Power size={15} /> Quit Voxora
           </button>
