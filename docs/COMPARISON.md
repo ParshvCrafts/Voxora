@@ -45,8 +45,8 @@ Sources: [Handy README](https://github.com/cjpais/Handy), [OpenWhispr](https://g
 - **Reach and polish:** Handy and OpenWhispr have far larger user bases and more releases.
 - **Platforms:** Linux (Handy, OpenWhispr, Superwhisper) and phones (Wispr Flow, Superwhisper,
   Aqua, Willow). Voxora's macOS build is a beta.
-- **Signed builds:** Voxora's installers are unsigned, so Windows SmartScreen and macOS
-  Gatekeeper warn on first run.
+- **Signed builds:** only the Microsoft Store version of Voxora is signed. The installers are not, so
+  Windows SmartScreen and macOS Gatekeeper warn on first run.
 - **Voice control:** Talon and Dragon drive the whole computer by voice; Voxora only dictates.
 - **Cloud accuracy:** cloud services can run larger models than a laptop GPU.
 

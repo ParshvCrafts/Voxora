@@ -23,7 +23,7 @@ Settings → General → **Logs** opens the folder. Set `VOXORA_LOG=debug` for m
 | Ctrl+Alt+V conflicts with Word/Excel Paste Special | Same shortcut. | Settings → Keyboard → change **Paste last dictation**. |
 | The cleaned-up text changed or dropped something | The AI edit is checked, but no check is perfect. | Press **Ctrl+Alt+R** to paste your exact words, or open **History**, choose **Exact words** and click Copy. |
 | Ctrl+Alt+R is used by another app | Same shortcut. | Settings → Keyboard → change **Paste exact words**. |
-| "Windows protected your PC" when you run the installer | The installer is not signed, and Windows warns about every program it has not seen many people download. | "More info → Run anyway", or build from source. |
+| "Windows protected your PC" when you run the installer | The installer is not signed, and Windows warns about every program it has not seen many people download. | "More info → Run anyway", or use the [Microsoft Store version](https://apps.microsoft.com/detail/9PJ43B6CWRXB). |
 | Text lands in the wrong window | Voxora pastes into whatever has focus at the moment the text is ready. | Keep focus in the target until the pill disappears (typically < 1 s). |
 
 ## Recovering text

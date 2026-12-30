@@ -1,6 +1,7 @@
 ## Install
 
-**Windows 10/11:** download `Voxora_*_x64-setup.exe` and run it. The installer is unsigned, so
+**Windows 10/11:** get [Voxora Dictation from the Microsoft Store](https://apps.microsoft.com/detail/9PJ43B6CWRXB) (a new version can
+arrive there a few days later), or download `Voxora_*_x64-setup.exe` and run it. The installer is unsigned, so
 SmartScreen may warn: click **More info**, then **Run anyway**. Updating: run it over your
 current install; models, history and settings are kept. The `.msi` is the same app as a Windows
 Installer package, for managed installs.

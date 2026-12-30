@@ -8,9 +8,6 @@ What comes next, roughly in order. Want to help with one? Comment on its issue, 
   (use the "macOS test report" template) decide when the beta label goes.
 - **Real-voice benchmarks.** A small, consented set of recordings with different accents and
   microphones, next to today's synthesized speech.
-- **Voxora in the Microsoft Store.** Windows shows no download warning for Store apps, and the Store
-  keeps them up to date. The package is built and tested with every release; publishing it comes next.
-  Signing the installer alone would not end the warning: Windows also wants to see many downloads first.
 - **winget**, so `winget install` works.
 
 ## Next

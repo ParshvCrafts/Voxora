@@ -123,8 +123,10 @@ everything, with smaller models on the processor, and takes longer.
 
 ### Windows 10/11
 
-1. Download `Voxora_x.y.z_x64-setup.exe` from [Releases](https://github.com/ParshvCrafts/Voxora/releases) and run it.
-   SmartScreen may warn because the installer is unsigned: click **More info**, then **Run anyway**.
+1. Get [Voxora Dictation from the Microsoft Store](https://apps.microsoft.com/detail/9PJ43B6CWRXB), which also keeps it up to date.
+   A new version can reach the Store a few days after GitHub.
+   Or download `Voxora_x.y.z_x64-setup.exe` from [Releases](https://github.com/ParshvCrafts/Voxora/releases) and run it.
+   SmartScreen may warn because that installer is unsigned: click **More info**, then **Run anyway**.
 2. On first launch the setup page shows exactly what this PC needs (about 4.7 GB with an NVIDIA
    GPU, 1.6 GB without one) and lets you skip the AI rewrite. Click **Download and start**.
    Voxora fetches pinned, SHA-256-verified builds of whisper.cpp, llama.cpp and the models,
@@ -169,7 +171,7 @@ Settings. Closing the window keeps it running in the tray; **Settings > Quit Vox
 
 ### Updating
 
-Voxora never looks for updates on its own. Turn on **Tell me about new versions** (setup page or
+The Microsoft Store updates its version for you. The installer version never looks for updates on its own. Turn on **Tell me about new versions** (setup page or
 Settings) and it asks GitHub once a day and shows a note on the Home page.
 
 Download the new installer from [Releases](https://github.com/ParshvCrafts/Voxora/releases) and
