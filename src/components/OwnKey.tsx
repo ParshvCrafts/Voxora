@@ -97,7 +97,13 @@ export default function OwnKey() {
       spellCheck={false}
       onBlur={(e) => {
         const v = e.target.value.trim();
-        if (v !== c[name]) update((s) => (s.cloud[name] = v));
+        if (v === c[name]) return;
+        update((s) => {
+          s.cloud[name] = v;
+          // Another service does not have this provider's models. Empty: on this computer, until the user names some.
+          if (name === "address" && PROVIDERS.some((p) => p.speech_model === c.speech_model && p.rewrite_model === c.rewrite_model))
+            s.cloud.speech_model = s.cloud.rewrite_model = "";
+        });
       }}
       style={{ width: 260 }}
     />

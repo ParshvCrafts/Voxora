@@ -129,10 +129,16 @@ try {
     await change((s) => (s.cloud.enabled = true)); await until("reconnected", async () => (await status()).api_key);
   }
 
-  // 4. Without the key again.
+  // 4. Without the key again. An address outside the own network needs one, so then all is done here.
+  await change((s) => (s.cloud.fallback = false));
+  await until("the local rewrite engine to rest", async () => (await status()).llm === "off");
+  check("without the fallback the local rewrite engine is not loaded", true, "off");
   await call("remove_api_key");
   await until("key removed", async () => !(await status()).api_key);
   check("the key can be removed", true, "gone");
+  await change((s) => (s.cloud.address = "https://example.com/v1"));
+  await until("the local rewrite engine", async () => /^ready/.test((await status()).llm), 90000);
+  check("without a key everything is done here again", (await status()).api_host === null, (await status()).llm);
 } catch (e) {
   check("run", false, e.stack);
 } finally {

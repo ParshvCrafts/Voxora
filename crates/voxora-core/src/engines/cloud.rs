@@ -85,6 +85,12 @@ struct Pause {
     failures: u32,
 }
 
+impl Pause {
+    fn active(&self) -> bool {
+        self.until.is_some_and(|(until, _)| until > Instant::now())
+    }
+}
+
 pub struct Cloud {
     http: reqwest::Client,
     base_url: String,
@@ -94,8 +100,9 @@ pub struct Cloud {
     rewrite_model: String,
     speech: Mutex<Pause>,
     rewrite: Mutex<Pause>,
-    /// The provider refused the optional fields once, so they are left out.
-    plain: std::sync::atomic::AtomicBool,
+    /// How often in a row the provider refused the optional fields but took the plain question. After
+    /// two they are left out: one refusal can have another reason.
+    refused_fields: std::sync::atomic::AtomicU32,
     /// A failure the user has not been told about.
     news: Mutex<Option<Refusal>>,
 }
@@ -164,7 +171,7 @@ impl Cloud {
             rewrite_model: s.rewrite_model.trim().to_string(),
             speech: Mutex::default(),
             rewrite: Mutex::default(),
-            plain: false.into(),
+            refused_fields: 0.into(),
             news: Mutex::default(),
         })
     }
@@ -191,6 +198,13 @@ impl Cloud {
     /// The failure since the last call that the user should hear about. While the provider rests there is no news.
     pub fn take_news(&self) -> Option<Refusal> {
         self.news.lock().unwrap().take()
+    }
+
+    /// The user asks for another try now.
+    pub fn end_pauses(&self) {
+        for pause in [&self.speech, &self.rewrite] {
+            *pause.lock().unwrap() = Pause::default();
+        }
     }
 
     /// The longer of the two pauses.
@@ -241,7 +255,8 @@ impl Cloud {
                 form = form.text("prompt", prompt.clone());
             }
         }
-        let limit = Duration::from_secs(8 + (samples.len() / RATE / 2) as u64);
+        // Enough to upload at 1.5 Mbit/s. A provider that never answers must not hold the text up for long.
+        let limit = Duration::from_secs(8 + (samples.len() / RATE / 6) as u64);
         let request = self.http.post(format!("{}/audio/transcriptions", self.base_url)).multipart(form);
         let v = send(request, limit).await?;
         let text = v["text"].as_str().ok_or_else(|| Failure::new(Refusal::Request, "answer without text"))?;
@@ -253,17 +268,21 @@ impl Cloud {
         let post = |body: Value| self.http.post(format!("{}/chat/completions", self.base_url)).json(&body);
         let plain = || post(json!({ "model": self.rewrite_model, "messages": messages }));
         let started = Instant::now();
-        let v = if self.plain.load(Relaxed) {
+        let v = if self.refused_fields.load(Relaxed) >= 2 {
             send(plain(), REWRITE_LIMIT).await?
         } else {
             match send(post(self.full_body(messages, max_tokens)), REWRITE_LIMIT).await {
                 // Models differ in which optional fields they take. Every one takes a plain question.
                 Err(e) if e.why == Refusal::Request && !e.detail.contains("404") => {
                     let v = send(plain(), REWRITE_LIMIT.saturating_sub(started.elapsed())).await?;
-                    self.plain.store(true, Relaxed);
+                    self.refused_fields.fetch_add(1, Relaxed);
                     v
                 }
-                other => other?,
+                other => {
+                    let v = other?;
+                    self.refused_fields.store(0, Relaxed);
+                    v
+                }
             }
         };
         let reply = v["choices"][0]["message"]["content"].as_str().unwrap_or_default();
@@ -303,9 +322,7 @@ impl Cloud {
             }
             Err(e) => return Err((e.why, format!("{} ({}).", e.why.words(), e.detail))),
         };
-        for pause in [&self.speech, &self.rewrite] {
-            *pause.lock().unwrap() = Pause::default();
-        }
+        self.end_pauses();
         let ids: Vec<&str> = v["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str()).collect();
         let wanted = [&self.speech_model, &self.rewrite_model];
         let missing: Vec<&str> =
@@ -329,11 +346,17 @@ impl Cloud {
         let mut p = pause.lock().unwrap();
         match result {
             Ok(v) => {
-                *p = Pause::default();
+                // Another piece may have met the limit while this one was on its way.
+                if !p.active() {
+                    *p = Pause::default();
+                }
                 Ok(v)
             }
             Err(e) => {
-                p.failures += 1;
+                // Pieces that fail together are one failure.
+                if !p.active() {
+                    p.failures += 1;
+                }
                 let rest = e.rest.unwrap_or_else(|| usual_rest(e.why, p.failures));
                 tracing::warn!("{ONLINE}{} ({}); next try in {} s", e.why.words(), e.detail, rest.as_secs());
                 if !rest.is_zero() {
@@ -633,6 +656,28 @@ mod tests {
         assert!(t.elapsed() < REWRITE_LIMIT + Duration::from_secs(2));
     }
 
+    /// Pieces of one dictation are sent together. What one of them learns must survive the others.
+    #[tokio::test]
+    async fn pieces_that_run_together_count_once_and_keep_a_limit() {
+        let c = Cloud::new(&settings("http://127.0.0.1:9/v1"), None).unwrap();
+        let after = |ms, r: Result<(), Failure>| {
+            c.unless_paused(&c.rewrite, async move {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                r
+            })
+        };
+        let down = || Err(Failure::new(Refusal::Server, "HTTP 500"));
+        let _ = tokio::join!(after(10, down()), after(20, down()), after(30, down()), after(40, down()));
+        let left = |c: &Cloud| paused(&c.rewrite).unwrap().0.saturating_duration_since(Instant::now()).as_secs();
+        assert!(left(&c) <= 30, "{} s", left(&c));
+
+        c.end_pauses();
+        let limit = Err(Failure { rest: Some(Duration::from_secs(3600)), ..Failure::new(Refusal::Limit, "HTTP 429") });
+        let (a, b) = tokio::join!(after(10, limit), after(50, Ok(())));
+        assert_eq!((a, b), (Err(Refusal::Limit), Ok(())));
+        assert!(left(&c) > 3500 && !c.rewrites_now());
+    }
+
     #[test]
     fn a_dead_network_is_tried_less_and_less_often() {
         let secs: Vec<u64> = (1..=8).map(|n| usual_rest(Refusal::Offline, n).as_secs()).collect();
@@ -641,14 +686,26 @@ mod tests {
 
     #[tokio::test]
     async fn a_model_that_refuses_optional_fields_gets_a_plain_question_from_then_on() {
-        let f = fake(vec![(400, "", String::new()), rewritten("A."), rewritten("B.")]);
+        let no = || (400, "", String::new());
+        let f = fake(vec![
+            no(),
+            rewritten("A."),
+            rewritten("B."),
+            no(),
+            rewritten("A."),
+            no(),
+            rewritten("A."),
+            rewritten("B."),
+        ]);
         let c = cloud(&f);
         let ask = || c.complete(prompts::messages(Mode::Clean, "hi", &[]), 64);
-        assert!(ask().await.unwrap().contains("A."));
-        assert!(ask().await.unwrap().contains("B."));
+        for answer in ["A.", "B.", "A.", "A.", "B."] {
+            assert!(ask().await.unwrap().contains(answer));
+        }
         let seen = f.seen.lock().unwrap();
         assert!(seen[0].contains("reasoning_effort") && !seen[1].contains("reasoning_effort"));
-        assert!(!seen[2].contains("response_format"));
+        assert!(seen[2].contains("response_format"), "one refusal can have another reason");
+        assert!(!seen[7].contains("response_format"));
         assert!(!seen[0].contains("cache_prompt"), "only llama-server knows it");
     }
 

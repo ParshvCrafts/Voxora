@@ -102,7 +102,7 @@ pipeline is the same, guard included.
 - **The key** is in Windows Credential Manager or the macOS keychain (`secrets.rs`), under the server it was
   saved for. The window can save, test and remove it, but never read it. The client follows no redirects and
   needs https outside the user's own network. Logs hold the kind of a failure, never the provider's words.
-- **Without the fallback** a failed recording waits for Retry, a failed rewrite gets the rules only, and the local rewrite
+- **Without the fallback** failed recordings (up to 20) wait for Retry, a failed rewrite gets the rules only, and the local rewrite
   model is neither downloaded nor loaded.
 
 ## Lifecycle (src-tauri/src/engine.rs)

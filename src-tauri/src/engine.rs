@@ -239,6 +239,8 @@ pub struct Engine {
     /// The online provider, if the user has turned it on and saved a key.
     cloud: RwLock<Option<Arc<Cloud>>>,
     cloud_change: Mutex<()>,
+    /// It is certain that no provider is in use: switched off, no key, or a key that cannot be read.
+    cloud_known_off: AtomicBool,
     status: Mutex<EngineStatus>,
     tier: Mutex<Tier>,
     /// The Store version: the graphics card's place in Vulkan's list.
@@ -272,8 +274,8 @@ pub struct Engine {
     preview_closed: AtomicBool,
     /// The app being dictated into, so a click on the card's X can hand focus back to it.
     focus_target: Mutex<Option<Target>>,
-    /// Last recording whose transcription failed, kept in RAM for "Retry".
-    failed_audio: Mutex<Option<(Recording, Target, Profile)>>,
+    /// Recordings whose transcription failed, oldest first, kept in RAM for "Retry".
+    failed_audio: Mutex<Vec<(Recording, Target, Profile)>>,
     /// Exact and final words of the last dictation if it is not in history (history is off):
     /// "paste last" must not reach back to an older one. RAM only.
     unsaved_last: Mutex<Option<(String, String)>>,
@@ -365,7 +367,8 @@ impl Engine {
             preview_wide: AtomicBool::new(false),
             preview_closed: AtomicBool::new(false),
             focus_target: Mutex::new(None),
-            failed_audio: Mutex::new(None),
+            failed_audio: Mutex::default(),
+            cloud_known_off: AtomicBool::new(false),
             unsaved_last: Mutex::new(None),
             audio,
             paths,
@@ -585,7 +588,7 @@ impl Engine {
             self.spawn_live(id);
         }
         let online = self.cloud().is_some_and(|c| c.rewrites_now());
-        if s.rewrites_here() && profile.mode.uses_llm() && !online {
+        if self.rewrites_here(&s) && profile.mode.uses_llm() && !online {
             self.prime_llm(profile.mode, s.dictionary.terms.clone());
         }
         let tx = self.tx.clone();
@@ -791,6 +794,9 @@ impl Engine {
         }
         let s = self.settings();
         let cloud = self.cloud();
+        if let Some(c) = &cloud {
+            c.take_news(); // what is left of an earlier dictation would be said about this one
+        }
         let t_asr = Instant::now();
         let mut heard = None;
         if let Some(c) = cloud.as_ref().filter(|c| c.does_speech()) {
@@ -799,7 +805,7 @@ impl Engine {
                 Err(why) if !s.cloud.fallback => {
                     c.take_news();
                     self.set_status(|_| {}); // the settings page shows the pause
-                    *self.failed_audio.lock().unwrap() = Some((rec, target, profile));
+                    self.keep_failed(rec, target, profile);
                     self.overlay("error", Some(format!("{}. Retry from the tray.", why.words())), false);
                     return self.overlay_hide_after(3500);
                 }
@@ -811,7 +817,7 @@ impl Engine {
             None => match self.transcribe_here(&rec.samples, mode, &s).await {
                 Ok(t) => t,
                 Err(message) => {
-                    *self.failed_audio.lock().unwrap() = Some((rec, target, profile));
+                    self.keep_failed(rec, target, profile);
                     self.overlay("error", Some(message.into()), false);
                     return self.overlay_hide_after(3500);
                 }
@@ -1095,8 +1101,11 @@ impl Engine {
     }
 
     pub async fn retry_failed(self: &Arc<Self>) {
-        let failed = self.failed_audio.lock().unwrap().take();
-        if let Some((rec, target, profile)) = failed {
+        let failed = std::mem::take(&mut *self.failed_audio.lock().unwrap());
+        if let Some(c) = self.cloud().filter(|_| !failed.is_empty()) {
+            c.end_pauses(); // the user wants a new try now
+        }
+        for (rec, target, profile) in failed {
             if self.session.lock().unwrap().is_none() {
                 self.preview_wide.store(false, Ordering::SeqCst); // no live words for this one
             }
@@ -1106,7 +1115,18 @@ impl Engine {
     }
 
     pub fn has_failed_audio(&self) -> bool {
-        self.failed_audio.lock().unwrap().is_some()
+        !self.failed_audio.lock().unwrap().is_empty()
+    }
+
+    /// A provider can be out for hours, so more than one recording may have to wait.
+    fn keep_failed(&self, rec: Recording, target: Target, profile: Profile) {
+        const MOST: usize = 20;
+        let mut failed = self.failed_audio.lock().unwrap();
+        if failed.len() == MOST {
+            tracing::warn!("{MOST} failed recordings are waiting; the oldest is dropped");
+            failed.remove(0);
+        }
+        failed.push((rec, target, profile));
     }
 
     /// Re-run the text pipeline on a stored dictation in another mode (no paste).
@@ -1142,15 +1162,21 @@ impl Engine {
     fn rewriters(&self, s: &Settings, local_ms: u64) -> (Rewriters, Duration) {
         let cloud = self.cloud();
         let online = cloud.as_ref().is_some_and(|c| c.rewrites_now());
-        let local = s.rewrites_here().then(|| self.llm.read().unwrap().clone());
+        let local = self.rewrites_here(s).then(|| self.llm.read().unwrap().clone());
         let extra = if online { cloud::REWRITE_LIMIT } else { Duration::ZERO };
         (Rewriters { cloud, local }, Duration::from_millis(local_ms) + extra)
+    }
+
+    /// The rewrite engine on this computer has work to do. Without a usable key that is always so.
+    fn rewrites_here(&self, s: &Settings) -> bool {
+        s.rewrites_here() || (s.llm.enabled && self.cloud_known_off.load(Ordering::SeqCst))
     }
 
     /// Read the key for the address in the settings and use it from now on. In the background: macOS may
     /// ask the user first. Until then everything is done on this computer.
     pub fn connect_cloud(self: &Arc<Self>) {
         *self.cloud.write().unwrap() = None;
+        self.cloud_known_off.store(false, Ordering::SeqCst);
         let me = self.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let _one_at_a_time = me.cloud_change.lock().unwrap();
@@ -1166,11 +1192,23 @@ impl Engine {
             {
                 // The settings may have changed meanwhile; then the next one in line connects.
                 let mut slot = me.cloud.write().unwrap();
-                if me.settings().cloud == s {
-                    *slot = new;
+                if me.settings().cloud != s {
+                    return;
                 }
+                me.cloud_known_off.store(new.is_none(), Ordering::SeqCst);
+                *slot = new;
             }
             me.set_status(|st| st.api_key = key.is_some());
+            // Before the engines start they look for themselves. Setup may need less now.
+            let now = me.status.lock().unwrap().llm.clone();
+            if now == "setup needed" && me.missing_assets().is_empty() {
+                me.start_engines();
+            } else if !matches!(now.as_str(), "stopped" | "setup needed")
+                && me.rewrites_here(&me.settings()) == (now == "off")
+            {
+                let me = me.clone();
+                tauri::async_runtime::spawn(async move { me.apply_llm().await });
+            }
         });
     }
 
@@ -1255,7 +1293,7 @@ impl Engine {
             return Ok(());
         }
         let asr_changed = old.asr != new.asr;
-        let llm_changed = old.llm != new.llm || old.rewrites_here() != new.rewrites_here();
+        let llm_changed = old.llm != new.llm;
         if asr_changed || llm_changed {
             let me = self.clone();
             tauri::async_runtime::spawn(async move {
@@ -1273,14 +1311,7 @@ impl Engine {
                     }
                 }
                 if llm_changed {
-                    if let Some(old) = me.llm_server.write().unwrap().take() {
-                        old.stop();
-                    }
-                    if me.missing_assets().iter().any(|a| a.starts_with("llm") || a.starts_with("llama")) {
-                        me.set_status(|st| st.llm = "setup needed".into());
-                    } else {
-                        let _ = me.start_llm().await;
-                    }
+                    me.apply_llm().await;
                 }
                 // Setup stopped halfway, and this change (the rewrite switched off) means nothing
                 // more is needed: start what is there.
@@ -1295,6 +1326,18 @@ impl Engine {
             let _ = self.app.emit("settings", ());
         }
         Ok(())
+    }
+
+    /// Start or stop the rewrite engine as the settings want it now.
+    async fn apply_llm(self: &Arc<Self>) {
+        if let Some(old) = self.llm_server.write().unwrap().take() {
+            old.stop();
+        }
+        if self.missing_assets().iter().any(|a| a.starts_with("llm") || a.starts_with("llama")) {
+            self.set_status(|st| st.llm = "setup needed".into());
+        } else {
+            let _ = self.start_llm().await;
+        }
     }
 
     /// Once a day, if the user asked to be told about new versions.
@@ -1336,7 +1379,7 @@ impl Engine {
         if !self.paths.models.join("ggml-silero-v6.2.0.bin").exists() {
             v.push("silero-vad");
         }
-        if s.rewrites_here() && s.llm.managed {
+        if self.rewrites_here(&s) && s.llm.managed {
             if !self.paths.llama_exe().exists() {
                 v.push("llama-runtime");
             }
@@ -1532,7 +1575,7 @@ impl Engine {
     async fn start_llm(self: &Arc<Self>) -> Result<(), String> {
         let _one_at_a_time = self.llm_start.lock().await;
         let s = self.settings();
-        if !s.rewrites_here() {
+        if !self.rewrites_here(&s) {
             if let Some(old) = self.llm_server.write().unwrap().take() {
                 old.stop();
             }
@@ -1737,7 +1780,7 @@ impl Engine {
             let _ = self.app.emit("settings", ());
         }
         let (mut todo, rewrite) = self.setup_todo();
-        if s.rewrites_here() && s.llm.managed {
+        if self.rewrites_here(&s) && s.llm.managed {
             todo.extend(rewrite);
         }
         // Fail up front with a clear message instead of an OS error gigabytes in. A runtime

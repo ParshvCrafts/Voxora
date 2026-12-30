@@ -34,6 +34,7 @@ Settings → General → **Logs** opens the folder. Set `VOXORA_LOG=debug` for m
 | Pill says "API key refused" | The key was deleted, or may not use this model. | Settings → Your own API key → **Remove**, then save a new key. |
 | Pill says "API request refused" | Most often a model name the provider does not have. | Check both names; **Test** lists the ones it does not know. |
 | "No API connection" or "API too slow" | No internet, or the provider is down. | Nothing. Voxora tries again after 30 seconds, then less and less often. |
+| "Retry from the tray" | **Finish on this computer if the provider fails** is off. | Tray → **Retry failed recording** sends all waiting recordings again, in order. They are kept in memory until you quit. |
 | Slow after "Finished here." | Without a graphics card your computer needs a few seconds. | Settings → Speech and rewriting: smaller models are faster. |
 | A message says the address needs https:// | Without it others on the way could read your key. | Use https://. Only addresses in your own network may use http://. |
 
