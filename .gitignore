@@ -18,6 +18,7 @@ bench/audio/
 *.bin
 *.zip
 *.wav
+!src-tauri/src/trial.wav
 *.log
 
 # OS / editor
