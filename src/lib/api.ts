@@ -37,6 +37,8 @@ export interface Settings {
   autostart: boolean;
   check_updates: boolean;
   theme: "system" | "light" | "dark";
+  /** Store version, experimental: a card that is not from NVIDIA and passed the test. */
+  graphics_card: string | null;
   onboarded: boolean;
   tuned: boolean;
 }
@@ -75,6 +77,8 @@ export interface Status {
   installing: boolean;
   /** The Microsoft Store version, which updates itself. */
   store: boolean;
+  /** No NVIDIA card to use, but another one can be tried. */
+  other_card: boolean;
   /** The installer version is still there beside the Store version. */
   old_version: boolean;
   /** The history could not be opened: dictations are kept only until Voxora quits. */
@@ -121,6 +125,7 @@ export const api = {
   setupPlan: () => invoke<SetupPlan>("setup_plan"),
   quit: () => invoke<void>("quit"),
   install: () => invoke<void>("install"),
+  tryGraphicsCard: () => invoke<string>("try_graphics_card"),
   restartEngines: () => invoke<void>("restart_engines"),
   setPaused: (paused: boolean) => invoke<void>("set_paused", { paused }),
   openFolder: (which: "logs" | "data") => invoke<void>("open_folder", { which }),

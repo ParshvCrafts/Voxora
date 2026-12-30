@@ -112,6 +112,12 @@ pub fn restart_engines(engine: E<'_>) {
 }
 
 #[tauri::command]
+pub async fn try_graphics_card(engine: E<'_>) -> Result<String, String> {
+    let e = engine.inner().clone();
+    e.try_graphics_card().await
+}
+
+#[tauri::command]
 pub fn set_paused(app: tauri::AppHandle, paused: bool) {
     hotkey::set_paused(paused);
     crate::tray::refresh(&app);

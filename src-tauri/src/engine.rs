@@ -56,24 +56,33 @@ const CARD_H: f64 = 134.0;
 
 /// What an engine computes on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Gpu {
+pub enum Gpu {
     Off,
     /// The GPU this engine was built for: CUDA in the installer version, Metal on a Mac.
     Native,
     /// The Store version: this device in Vulkan's list.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Vulkan(usize),
 }
 
+#[derive(Clone)]
 pub struct Paths {
     pub root: PathBuf,
     pub models: PathBuf,
     pub runtime: PathBuf,
     /// The Store version brings its engines along; Windows runs no others for it.
-    engines: Option<PathBuf>,
+    pub engines: Option<PathBuf>,
     pub cache: PathBuf,
     pub logs: PathBuf,
     pub db: PathBuf,
     pub settings: PathBuf,
+}
+
+/// Debug builds only, for scripts/e2e-card.mjs: the engines of an unpacked Store package, on a computer where the
+/// NVIDIA card counts as an unknown one.
+#[cfg(windows)]
+fn test_engines() -> Option<PathBuf> {
+    cfg!(debug_assertions).then(|| std::env::var_os("VOXORA_TEST_ENGINES")).flatten().map(PathBuf::from)
 }
 
 impl Paths {
@@ -89,7 +98,7 @@ impl Paths {
             // The folder Windows keeps for this package. Writing to AppData\Local\Voxora instead would
             // put new files in a hidden place while old ones stay, tearing the history database apart.
             Some(f) => (base.join("Packages").join(f).join("LocalState").join("Voxora"), package::engines()),
-            None => (base.join("Voxora"), None),
+            None => (base.join("Voxora"), test_engines()),
         };
         #[cfg(target_os = "macos")]
         let (root, engines) = (base.join("Voxora"), None);
@@ -115,7 +124,16 @@ impl Paths {
         }
         self.engine_dir("whisper").join(runtime_exe("whisper"))
     }
-    fn llama_exe(&self) -> PathBuf {
+    /// The engines of an unpacked Store package.
+    #[cfg(test)]
+    pub fn for_test(root: &std::path::Path, app: &str, models: &str) -> Self {
+        let mut p = Self::new();
+        (p.engines, p.models) = (Some(PathBuf::from(app).join("engines")), models.into());
+        (p.logs, p.db, p.settings) = (root.join("logs"), root.join("voxora.db"), root.join("settings.json"));
+        p.root = root.into();
+        p
+    }
+    pub fn llama_exe(&self) -> PathBuf {
         self.engine_dir("llama").join(runtime_exe("llama"))
     }
     fn engine_dir(&self, name: &str) -> PathBuf {
@@ -171,6 +189,8 @@ pub struct EngineStatus {
     pub installing: bool,
     /// The Microsoft Store version: it updates itself.
     pub store: bool,
+    /// No NVIDIA card to use, but the engines could run on another one if the user wants to try.
+    pub other_card: bool,
     /// The installer version is still there beside the Store version.
     pub old_version: bool,
     /// The history could not be opened: dictations are kept only until Voxora quits.
@@ -223,6 +243,7 @@ pub struct Engine {
     asr_start: tokio::sync::Mutex<()>,
     /// The same for the rewrite engine.
     llm_start: tokio::sync::Mutex<()>,
+    card_test: tokio::sync::Mutex<()>,
     /// Counts what the pill was told to show, so a timed message only clears itself.
     overlay_seq: AtomicU64,
     /// The overlay window was last told to hide.
@@ -303,6 +324,7 @@ impl Engine {
                 asr: "stopped".into(),
                 llm: "stopped".into(),
                 store: package::is_store(),
+                other_card: false,
                 history_problem,
                 ..Default::default()
             }),
@@ -319,6 +341,7 @@ impl Engine {
             gpu_worked: AtomicBool::new(false),
             asr_start: tokio::sync::Mutex::new(()),
             llm_start: tokio::sync::Mutex::new(()),
+            card_test: tokio::sync::Mutex::new(()),
             overlay_seq: AtomicU64::new(0),
             overlay_hidden: AtomicBool::new(true),
             dead_mic: AtomicBool::new(false),
@@ -1055,7 +1078,9 @@ impl Engine {
     pub fn update_settings(self: &Arc<Self>, mut new: Settings) -> Result<(), String> {
         validate(&new)?;
         let on_disk = |f: &str| self.paths.models.join(f).exists();
-        let mut model_changed = hardware::fit_language(&mut new, *self.tier.lock().unwrap());
+        // Another card runs what fits the processor, unless the user picks more.
+        let tier = if new.graphics_card.is_some() { Tier::Cpu } else { *self.tier.lock().unwrap() };
+        let mut model_changed = hardware::fit_language(&mut new, tier);
         // Back to English before the other model was downloaded: no need for it.
         if new.asr.language == "en"
             && new.asr.model == hardware::SMALL_MULTI
@@ -1078,6 +1103,13 @@ impl Engine {
         crate::autostart_sync(&self.app, &new);
         if old.check_updates != new.check_updates {
             self.check_for_update();
+        }
+        if old.graphics_card != new.graphics_card {
+            // Everything starts again on the other device, with whatever else has changed.
+            self.stop_engines();
+            *self.whisper.write().unwrap() = WhisperClient::new(new.asr.port);
+            self.start_engines();
+            return Ok(());
         }
         let asr_changed = old.asr != new.asr;
         let llm_changed = old.llm != new.llm;
@@ -1199,6 +1231,12 @@ impl Engine {
             }
             // Models are in VRAM now; show real usage.
             me.detect_hardware().await;
+            // The first dictation in an editor or a terminal needs other instructions than an e-mail. On a
+            // processor reading them takes seconds; the engine remembers what it has read.
+            let s = me.settings();
+            if s.auto_context && s.mode != Mode::Technical && me.session.lock().unwrap().is_none() {
+                me.prime_llm(Mode::Technical, s.dictionary.terms.clone());
+            }
         });
     }
 
@@ -1222,9 +1260,16 @@ impl Engine {
     async fn detect_hardware(self: &Arc<Self>) -> Tier {
         // nvidia-smi can hang when the driver does; the processor still works then.
         let bundled = self.paths.engines.as_ref().map(|_| self.paths.llama_exe());
+        let chosen = self.settings().graphics_card;
         let asked = tauri::async_runtime::spawn_blocking(move || {
             let hw = hardware_info();
-            if let Some(exe) = bundled { hw.on_vulkan(&vulkan_devices(&exe)) } else { hw }
+            match (bundled, chosen) {
+                (Some(exe), None) if hw.tier != Tier::Cpu => hw.on_vulkan(&vulkan_devices(&exe)),
+                (Some(exe), Some(card)) if hw.tier == Tier::Cpu => Hardware::other_card(&card, &vulkan_devices(&exe)),
+                (Some(exe), Some(_)) => hw.on_vulkan(&vulkan_devices(&exe)),
+                (Some(_), None) => Hardware { other_card: true, ..hw },
+                (None, _) => hw,
+            }
         });
         let mut hw = tokio::time::timeout(Duration::from_secs(20), asked)
             .await
@@ -1247,7 +1292,7 @@ impl Engine {
         }
         *self.vulkan.lock().unwrap() = hw.vulkan;
         *self.tier.lock().unwrap() = hw.tier;
-        self.set_status(|st| (st.gpu, st.gpu_problem) = (hw.gpu, hw.problem));
+        self.set_status(|st| (st.gpu, st.gpu_problem, st.other_card) = (hw.gpu, hw.problem, hw.other_card));
         hw.tier
     }
 
@@ -1419,6 +1464,25 @@ impl Engine {
                 }
             }
         });
+    }
+
+    /// Test the graphics card and use it if it is worth it. What the user should read, either way.
+    pub async fn try_graphics_card(self: &Arc<Self>) -> Result<String, String> {
+        if self.paths.engines.is_none() {
+            return Err("This needs the Microsoft Store version of Voxora.".into());
+        }
+        let Ok(_one_at_a_time) = self.card_test.try_lock() else { return Err("The test is still running.".into()) };
+        if !self.missing_assets().is_empty() {
+            return Err("Finish the setup first.".into());
+        }
+        let exe = self.paths.llama_exe();
+        let devices = tauri::async_runtime::spawn_blocking(move || vulkan_devices(&exe)).await.unwrap_or_default();
+        let (name, faster) = crate::trial::best_card(&self.paths, &self.settings(), &devices).await?;
+        let mut s = self.settings();
+        (s.graphics_card, s.asr.use_gpu) = (Some(name.clone()), true);
+        self.update_settings(s)?;
+        let _ = self.app.emit("settings", ());
+        Ok(format!("{name} is {faster:.1} times as fast as your processor. Voxora uses it now."))
     }
 
     pub fn stop_engines(&self) {
@@ -1694,7 +1758,7 @@ fn place_vc_runtime(_app: &AppHandle, _p: &Paths) {}
 
 /// Models are named without a folder, and the engines run in the models folder: whisper.cpp for Windows
 /// reads its arguments in the system's old code page, so it cannot open `C:\Users\José\...`.
-fn asr_sidecar(p: &Paths, s: &Settings, gpu: Gpu) -> Sidecar {
+pub fn asr_sidecar(p: &Paths, s: &Settings, gpu: Gpu) -> Sidecar {
     #[cfg(windows)]
     if s.asr.model == hardware::PARAKEET {
         return parakeet_sidecar(p, s);
@@ -1764,7 +1828,7 @@ fn parakeet_sidecar(p: &Paths, s: &Settings) -> Sidecar {
     )
 }
 
-fn llm_sidecar(p: &Paths, s: &Settings, gpu: Gpu, slots: usize) -> Sidecar {
+pub fn llm_sidecar(p: &Paths, s: &Settings, gpu: Gpu, slots: usize) -> Sidecar {
     // Long dictations are rewritten in pieces, several at once. The context is shared
     // between slots, so a large dictionary in the prompt still fits. On a CPU the slots would
     // only slow each other down.
@@ -1848,9 +1912,30 @@ pub struct Hardware {
     gpu: Option<String>,
     problem: Option<String>,
     vulkan: Option<usize>,
+    /// The switch for cards that are not from NVIDIA makes sense here.
+    other_card: bool,
 }
 
 impl Hardware {
+    /// The card the user chose after the test. The models stay the ones that fit the processor, so everything
+    /// still works if the card is gone.
+    fn other_card(name: &str, devices: &str) -> Self {
+        match hardware::vulkan_device(devices, name) {
+            Some(n) => Self {
+                tier: Tier::SmallGpu,
+                gpu: Some(name.into()),
+                vulkan: Some(n),
+                other_card: true,
+                ..Self::default()
+            },
+            None => Self {
+                problem: Some(format!("{name} is not there any more, or its driver is.")),
+                other_card: true,
+                ..Self::default()
+            },
+        }
+    }
+
     /// The Store version reaches the card through Vulkan: find it in the engine's own list.
     fn on_vulkan(mut self, devices: &str) -> Self {
         if self.tier == Tier::Cpu {
@@ -1876,7 +1961,7 @@ pub fn installer_folder() -> Option<PathBuf> {
     None
 }
 
-fn vulkan_devices(llama: &std::path::Path) -> String {
+pub fn vulkan_devices(llama: &std::path::Path) -> String {
     let mut cmd = std::process::Command::new(llama);
     cmd.arg("--list-devices");
     #[cfg(windows)]
@@ -1921,6 +2006,9 @@ fn hardware_info() -> Hardware {
     let mut cmd = std::process::Command::new("nvidia-smi");
     cmd.args(["--query-gpu=name,memory.used,memory.total,driver_version", "--format=csv,noheader,nounits"]);
     cmd.creation_flags(0x0800_0000);
+    if test_engines().is_some() {
+        return Hardware::default();
+    }
     let Some(out) = cmd.output().ok().filter(|o| o.status.success()) else { return Hardware::default() };
     nvidia_hardware(&String::from_utf8_lossy(&out.stdout)).unwrap_or_default()
 }

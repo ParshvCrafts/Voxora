@@ -28,6 +28,8 @@ pub struct Settings {
     /// Ask GitHub once a day for a new version. Off unless the user turns it on.
     pub check_updates: bool,
     pub theme: Theme,
+    /// Store version, experimental: the name of a card that is not from NVIDIA and passed the test (`trial.rs`).
+    pub graphics_card: Option<String>,
     /// Set once the first-run wizard finished.
     pub onboarded: bool,
     /// Setup has fitted the models to this computer once (`hardware::tune`).
@@ -77,6 +79,7 @@ impl Default for Settings {
             autostart: true,
             check_updates: false,
             theme: Theme::System,
+            graphics_card: None,
             onboarded: false,
             tuned: false,
         }

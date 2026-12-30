@@ -16,6 +16,7 @@ mod parakeet;
 #[cfg_attr(target_os = "macos", path = "mac/target.rs")]
 mod target;
 mod tray;
+mod trial;
 #[cfg_attr(target_os = "macos", path = "mac/winutil.rs")]
 mod winutil;
 
@@ -205,6 +206,7 @@ pub fn run() {
             commands::catalog,
             commands::install,
             commands::restart_engines,
+            commands::try_graphics_card,
             commands::set_paused,
             commands::open_folder,
             commands::request_permission,

@@ -55,6 +55,31 @@ pub fn vulkan_device(list: &str, gpu: &str) -> Option<usize> {
     })
 }
 
+/// The names in that list, separate cards first: they are the likelier ones to beat the processor.
+pub fn vulkan_cards(list: &str) -> Vec<String> {
+    let mut names: Vec<String> = list
+        .lines()
+        .filter_map(|l| {
+            let (_, name) = l.trim().strip_prefix("Vulkan")?.split_once(": ")?;
+            Some(name.rsplit_once(" (")?.0.to_string())
+        })
+        .collect();
+    let separate = |n: &String| {
+        ["GeForce", "RTX", "GTX", "Radeon RX", "Radeon Pro"].iter().any(|s| n.contains(s)) || is_arc_card(n)
+    };
+    names.sort_by_key(|n| !separate(n));
+    names.dedup();
+    names
+}
+
+/// "Intel(R) Arc(TM) B580 Graphics" is a card, "Intel(R) Arc(TM) 140V GPU" a part of the processor.
+fn is_arc_card(name: &str) -> bool {
+    name.split_once("Arc").is_some_and(|(_, rest)| {
+        rest.split_whitespace()
+            .any(|w| w.len() >= 4 && w.starts_with(['A', 'B']) && w[1..4].chars().all(|c| c.is_ascii_digit()))
+    })
+}
+
 /// First setup only: replace defaults that are too heavy for this computer. Choices the user
 /// already made are kept.
 pub fn tune(s: &mut Settings, tier: Tier) {
@@ -190,6 +215,17 @@ mod tests {
         assert_eq!(vulkan_device(list, "NVIDIA GeForce RTX 4060 Laptop GPU"), Some(1));
         assert_eq!(vulkan_device(list, "NVIDIA GeForce RTX 4060"), None, "another card with a similar name");
         assert_eq!(vulkan_device("Available devices:\n", "NVIDIA GeForce RTX 4060"), None);
+    }
+
+    #[test]
+    fn separate_cards_are_tried_first() {
+        let list = "Available devices:\r\n  Vulkan0: AMD Radeon(TM) Graphics (8192 MiB, 8000 MiB free)\r\n  \
+                    Vulkan1: AMD Radeon RX 7600 (8176 MiB, 7900 MiB free)\r\n";
+        assert_eq!(vulkan_cards(list), ["AMD Radeon RX 7600", "AMD Radeon(TM) Graphics"]);
+        assert_eq!(vulkan_device(list, "AMD Radeon(TM) Graphics"), Some(0));
+        let list = "Vulkan0: Intel(R) Arc(TM) 140V GPU (16 MiB, 1 MiB free)\nVulkan1: Intel(R) Arc(TM) B580 Graphics (12 MiB, 1 MiB free)";
+        assert_eq!(vulkan_cards(list)[0], "Intel(R) Arc(TM) B580 Graphics");
+        assert!(vulkan_cards("Available devices:\n").is_empty());
     }
 
     #[test]
