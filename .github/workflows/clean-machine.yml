@@ -244,6 +244,17 @@ jobs:
             & .\scripts\e2e.ps1 -Only plain -Wait 30000 -Out "Speakers (VB-Audio"; $failed += $LASTEXITCODE
           }
           exit $failed
+      - name: Silent uninstall, as winget does it
+        if: github.job == 'windows-new'
+        timeout-minutes: 2
+        shell: powershell
+        run: |
+          $quiet = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Voxora').QuietUninstallString; "command: $quiet"
+          $app = "$env:LOCALAPPDATA\Voxora\voxora.exe"; if (-not (Test-Path $app)) { throw "not installed at $app" }
+          Stop-Process -Name voxora -Force -ErrorAction SilentlyContinue; Start-Sleep 2
+          cmd /c $quiet
+          for ($i = 0; $i -lt 60 -and (Test-Path $app); $i++) { Start-Sleep 1 }
+          if (Test-Path $app) { throw 'still installed' }; "PASS uninstalled without a window after $i s"
       - name: Logs
         if: always()
         shell: pwsh
@@ -309,6 +320,11 @@ jobs:
         timeout-minutes: 8
         shell: powershell
         run: *parakeet
+      - name: No graphics card, and the user tries the switch for one
+        if: matrix.before == 'nothing'
+        timeout-minutes: 5
+        shell: pwsh
+        run: node scripts/clean-pc.mjs shots "" card
       - name: Autostart, start again, the installer version leaves, uninstall
         timeout-minutes: 6
         shell: powershell

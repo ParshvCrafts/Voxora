@@ -191,6 +191,10 @@ pub struct EngineStatus {
     pub store: bool,
     /// No NVIDIA card to use, but the engines could run on another one if the user wants to try.
     pub other_card: bool,
+    /// That card is being compared with the processor.
+    pub card_testing: bool,
+    /// What came of it, for the user to read.
+    pub card_result: Option<String>,
     /// The installer version is still there beside the Store version.
     pub old_version: bool,
     /// The history could not be opened: dictations are kept only until Voxora quits.
@@ -1105,6 +1109,7 @@ impl Engine {
             self.check_for_update();
         }
         if old.graphics_card != new.graphics_card {
+            self.set_status(|st| st.card_result = None);
             // Everything starts again on the other device, with whatever else has changed.
             self.stop_engines();
             *self.whisper.write().unwrap() = WhisperClient::new(new.asr.port);
@@ -1261,6 +1266,8 @@ impl Engine {
         // nvidia-smi can hang when the driver does; the processor still works then.
         let bundled = self.paths.engines.as_ref().map(|_| self.paths.llama_exe());
         let chosen = self.settings().graphics_card;
+        // Whatever the driver does, the user can switch the card off again.
+        let hung = Hardware { other_card: bundled.is_some() && chosen.is_some(), ..Hardware::default() };
         let asked = tauri::async_runtime::spawn_blocking(move || {
             let hw = hardware_info();
             match (bundled, chosen) {
@@ -1274,7 +1281,7 @@ impl Engine {
         let mut hw = tokio::time::timeout(Duration::from_secs(20), asked)
             .await
             .inspect_err(|_| tracing::warn!("the graphics driver does not answer"))
-            .map_or_else(|_| Hardware::default(), Result::unwrap_or_default);
+            .map_or(hung, Result::unwrap_or_default);
         // The GPU became usable after setup (new driver, new card), but the CPU builds are installed.
         let whisper = self.paths.runtime.join("whisper");
         if cfg!(windows)
@@ -1466,18 +1473,43 @@ impl Engine {
         });
     }
 
-    /// Test the graphics card and use it if it is worth it. What the user should read, either way.
+    /// How many recordings there have been, or None while one is being made or worked on.
+    fn idle(&self) -> Option<u64> {
+        let quiet = self.session.lock().unwrap().is_none() && self.process_lock.try_lock().is_ok();
+        quiet.then(|| self.session_seq.load(Ordering::SeqCst))
+    }
+
+    /// Test the graphics card and use it if it is worth it. The status says how it goes, also to a page that is
+    /// opened later.
     pub async fn try_graphics_card(self: &Arc<Self>) -> Result<String, String> {
+        let Ok(_one_at_a_time) = self.card_test.try_lock() else { return Err("The test is still running.".into()) };
+        self.set_status(|st| (st.card_testing, st.card_result) = (true, None));
+        let result = self.compare_cards().await;
+        let said = result.clone().unwrap_or_else(|e| e);
+        self.set_status(|st| (st.card_testing, st.card_result) = (false, Some(said)));
+        result
+    }
+
+    async fn compare_cards(self: &Arc<Self>) -> Result<String, String> {
         if self.paths.engines.is_none() {
             return Err("This needs the Microsoft Store version of Voxora.".into());
         }
-        let Ok(_one_at_a_time) = self.card_test.try_lock() else { return Err("The test is still running.".into()) };
         if !self.missing_assets().is_empty() {
             return Err("Finish the setup first.".into());
         }
         let exe = self.paths.llama_exe();
         let devices = tauri::async_runtime::spawn_blocking(move || vulkan_devices(&exe)).await.unwrap_or_default();
-        let (name, faster) = crate::trial::best_card(&self.paths, &self.settings(), &devices).await?;
+        let idle = || self.idle();
+        let (name, faster) = crate::trial::best_card(&self.paths, &self.settings(), &devices, &idle).await?;
+        // The engines start again now: not under a dictation.
+        let _between_dictations = loop {
+            let lock = self.process_lock.lock().await;
+            if self.session.lock().unwrap().is_none() {
+                break lock;
+            }
+            drop(lock);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
         let mut s = self.settings();
         (s.graphics_card, s.asr.use_gpu) = (Some(name.clone()), true);
         self.update_settings(s)?;
@@ -1961,21 +1993,49 @@ pub fn installer_folder() -> Option<PathBuf> {
     None
 }
 
+/// Empty if the driver does not answer: the caller then goes on without the card.
 pub fn vulkan_devices(llama: &std::path::Path) -> String {
     let mut cmd = std::process::Command::new(llama);
     cmd.arg("--list-devices");
+    list_devices(cmd, Duration::from_secs(12))
+}
+
+fn list_devices(mut cmd: std::process::Command, limit: Duration) -> String {
+    use std::io::Read;
+    use std::process::Stdio;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    match cmd.output() {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr),
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
         Err(e) => {
             tracing::warn!("cannot list the graphics cards: {e}");
-            String::new()
+            return String::new();
         }
+    };
+    let read = |from: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = from.map(|mut f| f.read_to_end(&mut text));
+            let _ = tx.send(String::from_utf8_lossy(&text).into_owned());
+        });
+        rx
+    };
+    let out = read(child.stdout.take().map(|s| Box::new(s) as _));
+    let err = read(child.stderr.take().map(|s| Box::new(s) as _));
+    let end = Instant::now() + limit;
+    let text = [out, err].map(|rx| rx.recv_timeout(end.saturating_duration_since(Instant::now())));
+    if text.iter().any(Result::is_err) {
+        tracing::warn!("the graphics driver does not answer");
+        let _ = child.kill();
+        return String::new();
     }
+    let _ = child.wait();
+    text.map(Result::unwrap_or_default).concat()
 }
 
 /// "Apple M2 · 16 GB unified memory" on Apple silicon (Metal). Intel Macs get CPU builds.
@@ -2030,6 +2090,20 @@ fn nvidia_hardware(smi: &str) -> Option<Hardware> {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hung_graphics_driver_does_not_hang_voxora() {
+        let command = |exe: &str, args: &[&str]| {
+            let mut c = std::process::Command::new(exe);
+            c.args(args);
+            c
+        };
+        let hung = if cfg!(windows) { command("ping", &["-n", "30", "127.0.0.1"]) } else { command("sleep", &["30"]) };
+        let t = Instant::now();
+        assert_eq!(list_devices(hung, Duration::from_millis(300)), "");
+        assert!(t.elapsed() < Duration::from_secs(10));
+        assert!(list_devices(command("hostname", &[]), Duration::from_secs(10)).len() > 1, "a quick answer is read");
+    }
 
     #[test]
     fn nvidia_smi_output_becomes_a_tier_and_a_label() {

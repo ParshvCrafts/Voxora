@@ -42,5 +42,5 @@ objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", features = ["NSArray", "NSData", "NSString"] }
 objc2-app-kit = { version = "0.3.2", features = ["NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSRunningApplication", "NSWindow", "NSResponder", "NSGraphics"] }
 
-[target.'cfg(windows)'.dev-dependencies]
+[dev-dependencies]
 tempfile = "3.27.0"

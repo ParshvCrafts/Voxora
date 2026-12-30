@@ -402,6 +402,10 @@ impl<'a> Parser<'a> {
         let mut left = self.sum(ctx)?;
         loop {
             let save = self.pos;
+            // "declare a union u" (C, Rust): an article. "a union b" is meant as sets in Math mode only.
+            if matches!(left, Expr::Num(_)) || (!self.math_mode && self.said_a_before("union")) {
+                break;
+            }
             let (l, u) = if self.eat(&["union"]) {
                 ("\\cup", "∪")
             } else if self.eat_any(&[&["intersect"], &["intersection"], &["intersected", "with"]]) {
@@ -409,13 +413,18 @@ impl<'a> Parser<'a> {
             } else {
                 break;
             };
-            let Some(right) = self.sum(ctx) else {
+            // "a union 3 times": a number is not a set.
+            let Some(right) = self.sum(ctx).filter(|e| !matches!(e, Expr::Num(_))) else {
                 self.pos = save;
                 break;
             };
             left = Expr::SetOp(l, u, b(set_name(left)), b(set_name(right)));
         }
         Some(left)
+    }
+
+    fn said_a_before(&self, word: &str) -> bool {
+        self.peek() == Some(word) && self.pos > 0 && self.t[self.pos - 1].raw == "a"
     }
 
     fn sum(&mut self, ctx: Ctx) -> Option<Expr> {
@@ -494,12 +503,17 @@ impl<'a> Parser<'a> {
     }
 
     fn factor(&mut self, ctx: Ctx) -> Option<Expr> {
-        let after_sign = self.pos > 0 && matches!(self.t[self.pos - 1].low.as_str(), "plus" | "minus" | "+" | "-");
+        let start = self.pos;
         let mut e = self.primary(ctx)?;
-        // "n choose k". After a sign it is unclear what is chosen from: "n minus 1 choose k".
-        if !after_sign
-            && (matches!(e, Expr::Num(_)) || matches!(&e, Expr::Var(v) if "nmkNMK".contains(v.as_str())))
-            && let Some(k) = self.attempt(|p| if p.eat(&["choose"]) { p.primary(BOUND) } else { None })
+        // "n choose k"
+        if (matches!(e, Expr::Num(_)) || matches!(&e, Expr::Var(v) if "nmkNMK".contains(v.as_str())))
+            && self.chosen_from_this_alone(start)
+            && let Some(k) = self.attempt(|p| {
+                let k = if p.eat(&["choose"]) { p.primary(BOUND)? } else { return None };
+                // "For question 2 choose a."
+                (matches!(k, Expr::Num(_)) || matches!(&k, Expr::Var(v) if "nmkrijNMKRIJ".contains(v.as_str())))
+                    .then_some(k)
+            })
         {
             e = Expr::Binom(b(e), b(k));
         }
@@ -555,6 +569,37 @@ impl<'a> Parser<'a> {
     }
 
     /// Operand of "sub" / a summation variable: a letter (including "I"), number or Greek letter.
+    /// Is it only the factor at `at` that is chosen from? In "2 n choose n", "n over 2 choose 2" and "n minus 1
+    /// choose k" it is everything before, or nobody knows. It is this factor alone after another "choose"
+    /// ("48 choose 5 over 52 choose 5") and where the difference would be negative ("1 minus 48 choose 5").
+    fn chosen_from_this_alone(&self, at: usize) -> bool {
+        let before = |k: usize| at.checked_sub(k).map(|i| &self.t[i]).filter(|t| !t.punct);
+        let Some(sign) = before(1) else { return true };
+        let operand = if sign.low == "by" { 3 } else { 2 }; // "divided by"
+        if before(operand + 1).is_some_and(|t| t.low == "choose") {
+            return true;
+        }
+        let value = |t: &Tok| number(t).and_then(|n| n.parse::<f64>().ok());
+        match sign.low.as_str() {
+            "minus" | "-" => before(2).and_then(value).zip(value(&self.t[at])).is_some_and(|(a, n)| a < n),
+            "plus" | "+" | "over" | "by" | "/" => false,
+            _ => !is_letter(&sign.raw) && number(sign).is_none(),
+        }
+    }
+
+    /// Nothing follows that could belong to the operand just read: "the determinant of a minus lambda i",
+    /// "the floor of y axis". What is unclear stays in words.
+    fn operand_ends(&self) -> bool {
+        self.peek().is_none_or(|w| {
+            [
+                "is", "are", "equals", "equal", "=", "<", ">", "and", "or", "for", "when", "where", "if", "as", "in",
+                "with", "which", "that", "then", "but", "because", "implies", "iff", "less", "greater", "dx", "close",
+                "right", "must", "should", "can", "has",
+            ]
+            .contains(&w)
+        })
+    }
+
     fn index_atom(&mut self) -> Option<Expr> {
         let t = self.peek_at(0)?;
         if is_letter(&t.raw) {
@@ -713,21 +758,24 @@ impl<'a> Parser<'a> {
                 if !self.eat_any(&[&["and"], &["with"]]) {
                     return None;
                 }
-                return Some(Expr::Bin(latex, sign, b(left), b(self.factor(ctx)?)));
+                let right = self.factor(ctx)?;
+                return self.operand_ends().then(|| Expr::Bin(latex, sign, b(left), b(right)));
             }
         }
         for (word, make) in [("floor", Expr::Floor as fn(Box<Expr>) -> Expr), ("ceiling", Expr::Ceil)] {
             if self.eat(&[word, "of"]) {
                 // "the floor of 3 apartments" is a floor.
-                return self.term(ctx).filter(|e| !matches!(e, Expr::Num(_))).map(|e| make(b(e)));
+                let x = self.term(ctx).filter(|e| !matches!(e, Expr::Num(_)))?;
+                return self.operand_ends().then(|| make(b(x)));
             }
         }
         if self.eat(&["determinant", "of"]) {
             let x = set_name(self.factor(ctx)?);
-            return Some(Expr::Func("\\det".into(), "det".into(), b(x)));
+            return self.operand_ends().then(|| Expr::Func("\\det".into(), "det".into(), b(x)));
         }
         if self.eat(&["transpose", "of"]) {
-            return self.primary(ctx).map(|e| Expr::Sup(b(e), b(Expr::Var("T".into()))));
+            let x = self.primary(ctx)?;
+            return self.operand_ends().then(|| Expr::Sup(b(x), b(Expr::Var("T".into()))));
         }
         if self.eat(&["empty", "set"]) {
             return Some(Expr::Const("\\emptyset", "∅"));
@@ -772,7 +820,12 @@ impl<'a> Parser<'a> {
             || (self.peek() == Some("sigma") && next_is_bound(self) && self.eat(&["sigma"]))
         {
             ("\\sum", "∑", true)
-        } else if self.peek() == Some("product") && next_is_bound(self) && self.eat(&["product"]) {
+        } else if self.peek() == Some("product")
+            && next_is_bound(self)
+            // left in words above
+            && !(self.pos > 0 && matches!(self.t[self.pos - 1].low.as_str(), "dot" | "cross"))
+            && self.eat(&["product"])
+        {
             ("\\prod", "∏", true)
         } else if self.eat(&["integral"]) {
             ("\\int", "∫", false)
@@ -1373,6 +1426,22 @@ mod tests {
         assert_eq!(l("n choose k"), r"\binom{n}{k}");
         assert_eq!(u("10 choose 3 equals 120"), "C(10, 3) = 120");
         assert!(!l("n minus 1 choose k").contains("binom"), "unclear, so no guess");
+        assert!(!l("10 minus 1 choose 3").contains("binom"), "unclear, so no guess");
+        assert_eq!(l("1 minus 48 choose 5 over 52 choose 5"), r"1 - \frac{\binom{48}{5}}{\binom{52}{5}}");
+        assert_eq!(u("1 minus 48 choose 5 divided by 52 choose 5"), u("1 minus 48 choose 5 over 52 choose 5"));
+        assert_eq!(u("4 choose 2 plus 4 choose 3"), "C(4, 2) + C(4, 3)");
+        for s in ["2 n choose n", "n over 2 choose 2", "10 minus 5 choose 2", "for question 2 choose a"] {
+            assert!(!u(s).contains("C("), "{}", u(s));
+        }
+        for s in [
+            "the determinant of a minus lambda i",
+            "the determinant of a times b",
+            "the determinant of x transpose x",
+            "the transpose of a times b",
+        ] {
+            let got = u(s);
+            assert!(got.starts_with("the determinant of ") || got.starts_with("the transpose of "), "{got}");
+        }
         assert_eq!(l("the determinant of a is not equal to 0"), r"\det(A) \neq 0");
         assert_eq!(l("the transpose of x"), "x^T");
         assert_eq!(l("the double integral of x y dx dy"), r"\iint xy \, dx \, dy");
@@ -1414,10 +1483,19 @@ mod tests {
             "The cube root of the number.",
             "The determinant of the matrix.",
             "Our log base is large.",
+            "We work at a union 76 station.",
+            "They voted for a union 3 times.",
+            "Set the floor of y axis to zero.",
+            "Set the ceiling of y to 100.",
+            "The floor of x ray room 2 is closed.",
+            "The dot product of x and y values.",
+            "For question 2 choose a.",
+            "For question 2 choose b.",
         ] {
             assert_eq!(u(s), s, "Unicode altered prose: {s}");
             assert_eq!(l(s), s, "LaTeX altered prose: {s}");
         }
+        assert_eq!(u("Declare a union u with two fields."), "Declare a union u with two fields.");
     }
 
     #[test]

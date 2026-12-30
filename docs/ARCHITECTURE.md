@@ -53,7 +53,7 @@ accordingly. The package is built by `scripts/store-engines.sh` and `scripts/pac
 | | Installer | Microsoft Store package |
 |---|---|---|
 | Engines | Downloaded at setup: CUDA or processor builds | Inside the package, because Windows does not start downloaded programs from a package's data folder: one build for Vulkan and the processor |
-| Graphics card | NVIDIA, through CUDA | The same NVIDIA cards, through Vulkan. The card is chosen by name, since Vulkan often lists the slower built-in graphics first |
+| Graphics card | NVIDIA, through CUDA | The same NVIDIA cards, through Vulkan. The card is chosen by name, since Vulkan often lists the slower built-in graphics first. Other cards: see below |
 | Data folder | `%LOCALAPPDATA%\Voxora` | `%LOCALAPPDATA%\Packages\<package>\LocalState\Voxora`, deleted with the app |
 | Start with Windows | Registry, on by default | Windows' startup task, after setup asked |
 | Updates | Opt-in note on Home (`update.rs`) | The Store |
@@ -62,6 +62,14 @@ The first start of the Store version takes over what the installer version saved
 settings are copied, models get a second name on disk (hard link) instead of a second download. The
 installer version's folder is only read. Files carry the ending `.part` until all of them are there, so a
 takeover cut off by a power loss starts again.
+
+**Other graphics cards (experimental, Store version, off by default).** Settings can compare an AMD, Intel or
+other card with the processor (`trial.rs`): the same 8 s of speech and the same rewrite run on both, in engines
+of their own beside the ones in use. The card is used only if it is at least 1.25 times as fast in total and
+gets the words and numbers right; otherwise the page says why not. The best of three runs counts, because the
+first ones include the driver's own preparation, and a run with a dictation in it is repeated. With several
+cards the fastest one wins. The models stay the ones that fit the processor, so everything
+still works if the card is gone. The installer version would have to download another set of engines for this.
 
 ## Speech engines
 

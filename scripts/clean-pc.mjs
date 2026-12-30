@@ -2,7 +2,8 @@
 // for both engines, point the app at the virtual microphone, take screenshots.
 // Used by .github/workflows/clean-machine.yml. Voxora must run with
 // WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=19444.
-//   node scripts/clean-pc.mjs <screenshot folder> [microphone name] [upgraded | <speech model file>]
+//   node scripts/clean-pc.mjs <screenshot folder> [microphone name] [upgraded | card | <speech model file>]
+// "card": switch on "Use my graphics card" where there is none; Voxora has to say so and go on as before.
 // A speech model: choose it in the settings of a Voxora that is set up, download it, wait until it runs.
 // "upgraded": the Store version after the installer version. Nothing to set up, the history is there.
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -30,6 +31,26 @@ const js = async (expression) => {
 };
 const shot = async (name) => writeFileSync(join(shots, `${name}.png`), Buffer.from((await send("Page.captureScreenshot")).data, "base64"));
 const call = (cmd, args = {}) => js(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`);
+
+if (upgraded === "card") {
+  const before = await call("get_status");
+  const row = `[...document.querySelectorAll("*")].filter((e) => e.innerText?.startsWith("Use my graphics card")).at(-1)?.parentElement`;
+  await until("the switch", async () => {
+    await js(`[...document.querySelectorAll("button, a")].find((b) => b.innerText.trim() === "Settings")?.click()`);
+    await sleep(500);
+    return js(`${row}?.innerText`);
+  }, 20000);
+  await js(`document.querySelector('[aria-label="Use my graphics card"]').click()`);
+  await sleep(500);
+  const said = await until("the result", async () => { const t = await js(`${row}.innerText`); return !/Comparing/.test(t) && t; }, 240000);
+  await js(`${row}.scrollIntoView({ block: "center" })`);
+  await sleep(500);
+  await shot("6-no-card");
+  const s = await call("get_settings"), after = await call("get_status");
+  const ok = before.other_card && !s.graphics_card && /no graphics card|stays on the processor/.test(said) && /^ready/.test(after.asr) && /^ready/.test(after.llm);
+  console.log(`${ok ? "PASS" : "FAIL"} without a card: ${said}`);
+  process.exit(ok ? 0 : 1);
+}
 
 const t0 = Date.now();
 const model = /\.bin$/.test(upgraded ?? "") && upgraded;

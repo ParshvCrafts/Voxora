@@ -12,7 +12,7 @@ use voxora_core::engines::sidecar::usable_port;
 use voxora_core::engines::whisper::{WhisperClient, decode_wav};
 use voxora_core::hardware;
 use voxora_core::mode::Mode;
-use voxora_core::pipeline::Rewriter;
+use voxora_core::pipeline::{self, Rewriter};
 use voxora_core::prompts;
 use voxora_core::settings::Settings;
 
@@ -72,29 +72,67 @@ fn verdict(cpu: &Run, card: &Run) -> Result<f64, String> {
     Ok(faster)
 }
 
-/// Compare the cards in the engine's list with the processor. Returns the name of the first one that is worth
+/// `idle` is None during a dictation, else how many there have been.
+type Idle<'a> = &'a (dyn Fn() -> Option<u64> + Sync);
+
+/// A dictation in the middle of a run slows it down, and a slow processor makes any card look good. So such a run
+/// does not count.
+async fn undisturbed<T, F: Future<Output = T>>(idle: Idle<'_>, mut run: impl FnMut() -> F) -> Result<T, String> {
+    for _ in 0..3 {
+        let before = loop {
+            match idle() {
+                Some(n) => break n,
+                None => tokio::time::sleep(Duration::from_millis(200)).await,
+            }
+        };
+        let result = run().await;
+        if idle() == Some(before) {
+            return Ok(result);
+        }
+        tracing::info!("graphics card test: a dictation came in between, once more");
+    }
+    Err("The test needs a few minutes without dictations. Switch it on again when you have a break.".into())
+}
+
+/// Compare the cards in the engine's list with the processor. Returns the name of the fastest one that is worth
 /// using and how many times as fast it is.
-pub async fn best_card(paths: &Paths, s: &Settings, devices: &str) -> Result<(String, f64), String> {
+pub async fn best_card(paths: &Paths, s: &Settings, devices: &str, idle: Idle<'_>) -> Result<(String, f64), String> {
+    if s.asr.model == hardware::PARAKEET && !(s.llm.enabled && s.llm.managed) {
+        return Err(
+            "Parakeet always runs on the processor, so there is nothing to compare. Choose a Whisper model or \
+                    switch on the AI rewrite first."
+                .into(),
+        );
+    }
     let cards = hardware::vulkan_cards(devices);
     if cards.is_empty() {
         return Err("Windows offers no graphics card for this. Updating its driver can help.".into());
     }
-    let cpu = measure(paths, s, Gpu::Off).await.map_err(|e| format!("The test did not run: {e}"))?;
+    let cpu = undisturbed(idle, || measure(paths, s, Gpu::Off)).await?;
+    let cpu = cpu.map_err(|e| format!("The test did not run: {e}"))?;
     tracing::info!(?cpu, "graphics card test: processor");
+    let mut best: Option<(String, f64)> = None;
     let mut why = Vec::new();
     for name in cards {
         let Some(n) = hardware::vulkan_device(devices, &name) else { continue };
-        let card = match tokio::time::timeout(LIMIT, measure(paths, s, Gpu::Vulkan(n))).await {
+        let card = match undisturbed(idle, || tokio::time::timeout(LIMIT, measure(paths, s, Gpu::Vulkan(n)))).await? {
             Ok(r) => r.map_err(|e| format!("it failed ({e})")),
             Err(_) => Err("it is much slower than your processor".into()),
         };
         tracing::info!(name, ?card, "graphics card test");
         match card.and_then(|card| verdict(&cpu, &card)) {
-            Ok(faster) => return Ok((name, faster)),
+            Ok(faster) if best.as_ref().is_some_and(|(_, b)| *b >= faster) => {}
+            Ok(faster) => best = Some((name, faster)),
             Err(e) => why.push(format!("{name}: {e}.")),
         }
     }
-    Err(format!("Voxora stays on the processor. {}", why.join(" ")))
+    best.ok_or_else(|| {
+        format!(
+            "Voxora stays on the processor. {} Games and other programs on the card slow it down: close them if you \
+             want to test again.",
+            why.join(" ")
+        )
+    })
 }
 
 /// The first runs on a card are no measure: its driver still translates programs and moves other models out of the
@@ -111,8 +149,14 @@ async fn measure(paths: &Paths, s: &Settings, gpu: Gpu) -> Result<Run, String> {
     (s.asr.port, s.llm.port) = (usable_port(0), usable_port(0));
 
     let mut run = Run::default();
+    // Both engines at once and with as many slots as in real use, so a card with too little memory shows it here.
     let engine = asr_sidecar(&paths, &s, gpu);
     engine.ensure_running(LIMIT).await?;
+    let rewriter = (s.llm.enabled && s.llm.managed)
+        .then(|| llm_sidecar(&paths, &s, gpu, if gpu == Gpu::Off { 1 } else { pipeline::PARALLEL }));
+    if let Some(rewriter) = &rewriter {
+        rewriter.ensure_running(LIMIT).await?;
+    }
     let (speech, _) = decode_wav(SPEECH)?;
     let whisper = WhisperClient::new(s.asr.port).suited_to(gpu == Gpu::Off, Mode::Clean);
     whisper.transcribe(&speech, "en", "").await?;
@@ -122,12 +166,7 @@ async fn measure(paths: &Paths, s: &Settings, gpu: Gpu) -> Result<Run, String> {
         run.words = whisper.transcribe(&speech, "en", "").await?.text;
         run.speech = run.speech.min(t.elapsed());
     }
-    // One at a time: together they may not fit beside what else is on the card.
-    engine.stop();
-
-    if s.llm.enabled && s.llm.managed {
-        let engine = llm_sidecar(&paths, &s, gpu, 1);
-        engine.ensure_running(LIMIT).await?;
+    if rewriter.is_some() {
         let llm = OpenAiCompat::new(&format!("http://127.0.0.1:{}/v1", s.llm.port), &s.llm.model);
         // As while the user speaks: the instructions are read before the transcript arrives.
         llm.prime(Mode::Clean, &[]).await?;
@@ -168,11 +207,28 @@ mod tests {
         assert!(verdict(&cpu, &no_rewrite).is_ok(), "the AI rewrite is switched off");
     }
 
+    #[tokio::test]
+    async fn a_run_with_a_dictation_in_it_does_not_count() {
+        use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+        let (dictations, runs) = (AtomicU64::new(0), AtomicU64::new(0));
+        let idle = || Some(dictations.load(SeqCst));
+        let run = |disturbed: u64| {
+            let (dictations, runs) = (&dictations, &runs);
+            move || async move {
+                let n = runs.fetch_add(1, SeqCst);
+                dictations.fetch_add(u64::from(n < disturbed), SeqCst);
+                n
+            }
+        };
+        assert_eq!(undisturbed(&idle, run(1)).await, Ok(1), "the second run counts");
+        assert!(undisturbed(&idle, run(99)).await.unwrap_err().contains("without dictations"));
+    }
+
     /// On real cards: `VOXORA_STORE_APP` = an unpacked Store package, `VOXORA_MODELS` = a folder with the small
     /// models, `VOXORA_CARD` = part of a card's name, to test only that one.
     #[tokio::test]
     #[ignore = "needs the engines, the models and a graphics card"]
-    async fn real_card() {
+    async fn card_on_hardware() {
         let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
         let work = tempfile::tempdir().unwrap();
         let paths = Paths::for_test(work.path(), &var("VOXORA_STORE_APP"), &var("VOXORA_MODELS"));
@@ -182,7 +238,7 @@ mod tests {
         let only = std::env::var("VOXORA_CARD").unwrap_or_default();
         let list: Vec<&str> = all.lines().filter(|l| l.contains(&only)).collect();
         let t = Instant::now();
-        println!("{list:?}\n{:?} after {:?}", best_card(&paths, &s, &list.join("\n")).await, t.elapsed());
+        println!("{list:?}\n{:?} after {:?}", best_card(&paths, &s, &list.join("\n"), &|| Some(0)).await, t.elapsed());
         for log in ["whisper-server.log", "llama-server.log"] {
             let text = std::fs::read_to_string(paths.logs.join("card-test").join(log)).unwrap_or_default();
             text.lines().filter(|l| l.contains("ulkan")).take(4).for_each(|l| println!("{log}: {l}"));

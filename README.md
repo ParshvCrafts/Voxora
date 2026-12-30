@@ -213,7 +213,8 @@ Models and runtimes are not in the repo; the app downloads them on first run int
 
 The macOS version is a beta: it has passed automated tests, and reports from real Macs are
 [very welcome](https://github.com/ParshvCrafts/Voxora/issues/new?template=mac_report.yml). GPU
-acceleration on Windows is for NVIDIA cards; on AMD and Intel graphics Voxora uses the processor.
+acceleration on Windows is for NVIDIA cards. On AMD and Intel graphics Voxora uses the processor; the
+Microsoft Store version has an experimental switch that tests such a card and uses it if it is faster.
 
 ## Project layout
 

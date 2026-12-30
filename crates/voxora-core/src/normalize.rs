@@ -147,7 +147,7 @@ static DAY_CORRECTION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"(?i)\b(?:{day}{time}{no}({day}{time})|{day}{no}({day})(\s+at\b)?)")).unwrap()
 });
 /// "30 seconds. No wait, 45 seconds" and "at 2 p.m., actually no, 3 p.m.": the same unit twice, so it is clear
-/// what is replaced. The caller compares the units.
+/// what is replaced. The caller compares the units and looks at what follows.
 static QUANTITY_CORRECTION: LazyLock<Regex> = LazyLock::new(|| {
     let amount = r"\d[\d.,:]*";
     let unit = r"%|[ap]\.?m\b|[a-z]+";
@@ -155,6 +155,12 @@ static QUANTITY_CORRECTION: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)\b(?<whole>{amount}\s?(?<old>{unit}){NO_MAKE_IT}(?:at\s+)?(?<new>{amount}\s?(?<unit>{unit})))"
     ))
     .unwrap()
+});
+/// After a corrected amount the sentence ends or goes on about it. Anything else can be a new statement: "It took
+/// 3 days. No wait, 5 days was the second one."
+static AFTER_AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:\s*(?:$|[.,;:!?)])|\s+(?:in the|in total|on|at|for|from|to|per|before|after|until|and|each|long|later|today|tomorrow)\b)")
+        .unwrap()
 });
 static MULTI_SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]{2,}").unwrap());
 static NEW_PARAGRAPH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[,.]?\s*\bnew paragraph\b[,.]?\s*").unwrap());
@@ -242,7 +248,9 @@ pub fn normalize(raw: &str, dict: &DictMatcher, opts: NormalizeOptions) -> Strin
             let unit = |name: &str| c[name].to_lowercase().replace('.', "").trim_end_matches('s').to_string();
             let clock = |u: &str| u == "am" || u == "pm";
             let (old, new) = (unit("old"), unit("unit"));
-            c[if old == new || (clock(&old) && clock(&new)) { "new" } else { "whole" }].to_string()
+            let same = old == new || (clock(&old) && clock(&new));
+            let corrected = same && AFTER_AMOUNT.is_match(&s[c.get(0).unwrap().end()..]);
+            c[if corrected { "new" } else { "whole" }].to_string()
         })
         .into_owned();
     s = NUMBER_CORRECTION.replace_all(&s, "$1").into_owned();
@@ -735,6 +743,19 @@ mod tests {
             (
                 "Give it a 20% discount, actually no, 25% discount.",
                 "Give it a 20% discount, actually no, 25% discount.",
+            ),
+            ("Wait 30 seconds, no wait, 45 seconds before the retry.", "Wait 45 seconds before the retry."),
+            (
+                "The first one took 3 days. No wait, 5 days was the second one.",
+                "The first one took 3 days. No wait, 5 days was the second one.",
+            ),
+            (
+                "Chapter 1 covers 20 pages, no wait, 30 pages are in chapter 2.",
+                "Chapter 1 covers 20 pages, no wait, 30 pages are in chapter 2.",
+            ),
+            (
+                "I ran 5 miles. Wait, no, 2 miles of that was walking.",
+                "I ran 5 miles. Wait, no, 2 miles of that was walking.",
             ),
             ("Reserve 2 rooms. Actually no, 3 people are ill.", "Reserve 2 rooms. Actually no, 3 people are ill."),
             (

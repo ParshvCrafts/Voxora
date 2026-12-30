@@ -40,8 +40,6 @@ export default function SettingsPage() {
   const [devices, setDevices] = useState<string[]>([]);
   const [keys, setKeys] = useState<string[]>([]);
   const [version, setVersion] = useState("");
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState("");
 
   useEffect(() => {
     api.listDevices().then(setDevices).catch(() => {});
@@ -53,12 +51,9 @@ export default function SettingsPage() {
   const deviceNames = [...new Set(devices)];
 
   const useCard = async (on: boolean) => {
-    setTestResult("");
     if (!on) return update((x) => (x.graphics_card = null));
-    setTesting(true);
-    setTestResult(await api.tryGraphicsCard().catch(String));
+    await api.tryGraphicsCard().catch(() => {}); // the status says why not
     toast("The graphics card test is done.");
-    setTesting(false);
   };
 
   const letter = (v: string) => v.slice(-1).toUpperCase();
@@ -185,15 +180,15 @@ export default function SettingsPage() {
         </Item>
         {status.other_card ? (
           <Item name="Use my graphics card (experimental)" help={
-              testing
+              status.card_testing
                 ? "Comparing your graphics card with your processor. This takes one to five minutes; you can keep working."
-                : testResult
-                  ? testResult
+                : status.card_result
+                  ? status.card_result
                   : s.graphics_card
                   ? status.gpu_problem ?? `${s.graphics_card} is used. Switch this off if dictations go wrong.`
                   : (status.gpu_problem ? `${status.gpu_problem} ` : "") + "For AMD, Intel and other cards. Voxora first compares the card with your processor and uses it only if it is clearly faster and gets the words right."
             }>
-            <Toggle label="Use my graphics card" checked={testing || !!s.graphics_card} onChange={(v) => !testing && useCard(v)} />
+            <Toggle label="Use my graphics card" checked={status.card_testing || !!s.graphics_card} onChange={(v) => !status.card_testing && useCard(v)} />
           </Item>
         ) : (
           <Item name="Use the GPU" help={status.gpu ?? (IS_MAC ? "Uses Apple silicon through Metal." : `${status.gpu_problem ?? "No NVIDIA GPU found."} The CPU is used.`)}>

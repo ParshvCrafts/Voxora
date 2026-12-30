@@ -53,6 +53,14 @@ export default function App() {
     return () => offs.forEach((f) => f());
   }, [reload]);
 
+  // An answer that gets lost while the window starts would leave it empty until the next start.
+  const loading = !settings || !status;
+  useEffect(() => {
+    if (!loading) return;
+    const t = setInterval(reload, 2000);
+    return () => clearInterval(t);
+  }, [loading, reload]);
+
   // macOS: the user grants Accessibility in System Settings; notice it without a restart.
   useEffect(() => {
     if (!status?.permission) return;
@@ -87,7 +95,7 @@ export default function App() {
     [settings, toast],
   );
 
-  if (!settings || !status)
+  if (loading)
     return loadError ? (
       <div className="empty" role="alert">
         Voxora could not start. {loadError}

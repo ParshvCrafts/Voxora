@@ -79,6 +79,10 @@ export interface Status {
   store: boolean;
   /** No NVIDIA card to use, but another one can be tried. */
   other_card: boolean;
+  /** That card is being compared with the processor. */
+  card_testing: boolean;
+  /** What came of it. */
+  card_result: string | null;
   /** The installer version is still there beside the Store version. */
   old_version: boolean;
   /** The history could not be opened: dictations are kept only until Voxora quits. */

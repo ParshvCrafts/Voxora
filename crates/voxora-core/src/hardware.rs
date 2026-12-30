@@ -55,29 +55,17 @@ pub fn vulkan_device(list: &str, gpu: &str) -> Option<usize> {
     })
 }
 
-/// The names in that list, separate cards first: they are the likelier ones to beat the processor.
+/// The names in that list.
 pub fn vulkan_cards(list: &str) -> Vec<String> {
-    let mut names: Vec<String> = list
-        .lines()
-        .filter_map(|l| {
-            let (_, name) = l.trim().strip_prefix("Vulkan")?.split_once(": ")?;
-            Some(name.rsplit_once(" (")?.0.to_string())
-        })
-        .collect();
-    let separate = |n: &String| {
-        ["GeForce", "RTX", "GTX", "Radeon RX", "Radeon Pro"].iter().any(|s| n.contains(s)) || is_arc_card(n)
-    };
-    names.sort_by_key(|n| !separate(n));
-    names.dedup();
+    let mut names: Vec<String> = Vec::new();
+    for l in list.lines() {
+        let Some((_, name)) = l.trim().strip_prefix("Vulkan").and_then(|l| l.split_once(": ")) else { continue };
+        let Some((name, _)) = name.rsplit_once(" (") else { continue };
+        if !names.iter().any(|n| n == name) {
+            names.push(name.into());
+        }
+    }
     names
-}
-
-/// "Intel(R) Arc(TM) B580 Graphics" is a card, "Intel(R) Arc(TM) 140V GPU" a part of the processor.
-fn is_arc_card(name: &str) -> bool {
-    name.split_once("Arc").is_some_and(|(_, rest)| {
-        rest.split_whitespace()
-            .any(|w| w.len() >= 4 && w.starts_with(['A', 'B']) && w[1..4].chars().all(|c| c.is_ascii_digit()))
-    })
 }
 
 /// First setup only: replace defaults that are too heavy for this computer. Choices the user
@@ -218,13 +206,12 @@ mod tests {
     }
 
     #[test]
-    fn separate_cards_are_tried_first() {
+    fn every_card_is_named_once() {
         let list = "Available devices:\r\n  Vulkan0: AMD Radeon(TM) Graphics (8192 MiB, 8000 MiB free)\r\n  \
-                    Vulkan1: AMD Radeon RX 7600 (8176 MiB, 7900 MiB free)\r\n";
-        assert_eq!(vulkan_cards(list), ["AMD Radeon RX 7600", "AMD Radeon(TM) Graphics"]);
+                    Vulkan1: AMD Radeon RX 7600 (8176 MiB, 7900 MiB free)\r\n  \
+                    Vulkan2: AMD Radeon RX 7600 (8176 MiB, 7900 MiB free)\r\n";
+        assert_eq!(vulkan_cards(list), ["AMD Radeon(TM) Graphics", "AMD Radeon RX 7600"]);
         assert_eq!(vulkan_device(list, "AMD Radeon(TM) Graphics"), Some(0));
-        let list = "Vulkan0: Intel(R) Arc(TM) 140V GPU (16 MiB, 1 MiB free)\nVulkan1: Intel(R) Arc(TM) B580 Graphics (12 MiB, 1 MiB free)";
-        assert_eq!(vulkan_cards(list)[0], "Intel(R) Arc(TM) B580 Graphics");
         assert!(vulkan_cards("Available devices:\n").is_empty());
     }
 
