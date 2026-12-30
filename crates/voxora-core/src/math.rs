@@ -187,6 +187,12 @@ const RELATIONS: &[(&[&str], &str, &str)] = &[
     (&["is", "an", "element", "of"], "\\in", "∈"),
     (&["is", "in", "the", "set"], "\\in", "∈"),
     (&["element", "of"], "\\in", "∈"),
+    (&["is", "a", "proper", "subset", "of"], "\\subset", "⊂"),
+    (&["is", "a", "subset", "of"], "\\subseteq", "⊆"),
+    (&["subset", "of"], "\\subseteq", "⊆"),
+    (&["is", "a", "superset", "of"], "\\supseteq", "⊇"),
+    (&["if", "and", "only", "if"], "\\iff", "⇔"),
+    (&["implies"], "\\implies", "⇒"),
     (&["is", "equal", "to"], "=", "="),
     (&["equal", "to"], "=", "="),
     (&["equals"], "=", "="),
@@ -219,6 +225,10 @@ const MATH_WORDS: &[&str] = &[
     "bar",
     "is",
     "given",
+    "union",
+    "intersect",
+    "intersection",
+    "implies",
 ];
 
 // ───────────────────────────── AST ─────────────────────────────
@@ -240,6 +250,15 @@ enum Expr {
     Postfix(Box<Expr>, &'static str),
     Func(String, String, Box<Expr>),
     Sqrt(Box<Expr>),
+    /// Index, then what is under the root.
+    Root(Box<Expr>, Box<Expr>),
+    Floor(Box<Expr>),
+    Ceil(Box<Expr>),
+    Binom(Box<Expr>, Box<Expr>),
+    /// Union or intersection.
+    SetOp(&'static str, &'static str, Box<Expr>, Box<Expr>),
+    /// "for all x", "there exists y".
+    Quant(&'static str, &'static str, Box<Expr>),
     Abs(Box<Expr>),
     Paren(Box<Expr>),
     BigOp {
@@ -298,6 +317,8 @@ struct Parser<'a> {
     pos: usize,
     /// Capital letters the speaker clearly meant (see [`deliberate_capitals`]).
     caps: &'a [String],
+    /// Math mode. "for all" and "there exists" are ordinary English anywhere else.
+    math_mode: bool,
 }
 
 /// Whisper capitalizes single letters at random, so variables default to lowercase. A letter
@@ -346,7 +367,7 @@ impl<'a> Parser<'a> {
     }
 
     fn relation(&mut self, ctx: Ctx) -> Option<Expr> {
-        let mut left = self.sum(ctx)?;
+        let mut left = self.sets(ctx)?;
         loop {
             let save = self.pos;
             let op = if ctx.given && self.eat(&["given"]) {
@@ -355,13 +376,44 @@ impl<'a> Parser<'a> {
                 RELATIONS.iter().find(|(w, _, _)| self.eat(w)).map(|(_, l, u)| (*l, *u))
             };
             let Some((l, u)) = op else { break };
-            match self.sum(ctx) {
-                Some(right) => left = Expr::Rel(l, u, b(left), b(right)),
+            match self.sets(ctx) {
+                Some(mut right) => {
+                    // Sets are written with capitals, the members with small letters.
+                    let set = |e: &Expr| matches!(e, Expr::SetOp(..));
+                    if ["\\in", "\\subset", "\\subseteq", "\\supseteq"].contains(&l) || (l == "=" && set(&left)) {
+                        right = set_name(right);
+                    }
+                    if l.contains("subset") || l.contains("supset") || (l == "=" && set(&right)) {
+                        left = set_name(left);
+                    }
+                    left = Expr::Rel(l, u, b(left), b(right));
+                }
                 None => {
                     self.pos = save;
                     break;
                 }
             }
+        }
+        Some(left)
+    }
+
+    /// "A union B". Both sides have to be math, so "the student union building" is not.
+    fn sets(&mut self, ctx: Ctx) -> Option<Expr> {
+        let mut left = self.sum(ctx)?;
+        loop {
+            let save = self.pos;
+            let (l, u) = if self.eat(&["union"]) {
+                ("\\cup", "∪")
+            } else if self.eat_any(&[&["intersect"], &["intersection"], &["intersected", "with"]]) {
+                ("\\cap", "∩")
+            } else {
+                break;
+            };
+            let Some(right) = self.sum(ctx) else {
+                self.pos = save;
+                break;
+            };
+            left = Expr::SetOp(l, u, b(set_name(left)), b(set_name(right)));
         }
         Some(left)
     }
@@ -432,7 +484,8 @@ impl<'a> Parser<'a> {
         };
         push(self.factor(ctx)?);
         // "x minus 1" is subtraction, never x·(-1).
-        while !matches!(self.peek(), Some("minus" | "negative" | "-"))
+        // "f of x equals 0 for all x": the condition is not a factor.
+        while !matches!(self.peek(), Some("minus" | "negative" | "-" | "for" | "there"))
             && let Some(f) = self.attempt(|p| p.factor(ctx))
         {
             push(f);
@@ -441,7 +494,15 @@ impl<'a> Parser<'a> {
     }
 
     fn factor(&mut self, ctx: Ctx) -> Option<Expr> {
+        let after_sign = self.pos > 0 && matches!(self.t[self.pos - 1].low.as_str(), "plus" | "minus" | "+" | "-");
         let mut e = self.primary(ctx)?;
+        // "n choose k". After a sign it is unclear what is chosen from: "n minus 1 choose k".
+        if !after_sign
+            && (matches!(e, Expr::Num(_)) || matches!(&e, Expr::Var(v) if "nmkNMK".contains(v.as_str())))
+            && let Some(k) = self.attempt(|p| if p.eat(&["choose"]) { p.primary(BOUND) } else { None })
+        {
+            e = Expr::Binom(b(e), b(k));
+        }
         loop {
             if self.eat(&["squared"]) {
                 e = Expr::Sup(b(e), b(Expr::Num("2".into())));
@@ -547,9 +608,15 @@ impl<'a> Parser<'a> {
         if let Some((_, l, u)) = FUNCS.iter().find(|(n, ..)| *n == w) {
             return self.attempt(|p| {
                 p.pos += 1;
+                let (mut l, mut u) = (l.to_string(), u.to_string());
+                if w == "log" && p.eat(&["base"]) {
+                    let base = p.primary(BOUND)?;
+                    l = tex(&Expr::Sub(b(Expr::Var(l)), b(base.clone())));
+                    u = uni(&Expr::Sub(b(Expr::Var(u)), b(base)));
+                }
                 p.eat(&["of"]);
                 let arg = p.factor(ctx)?;
-                Some(Expr::Func(l.to_string(), u.to_string(), b(arg)))
+                Some(Expr::Func(l, u, b(arg)))
             });
         }
         // Number (digits or a number word), with "2 point 5" decimals.
@@ -626,6 +693,60 @@ impl<'a> Parser<'a> {
 
     /// Big operators and other multi-word constructs.
     fn structure(&mut self, ctx: Ctx) -> Option<Expr> {
+        // "cube root of 27", "nth root of x"
+        let index = match self.peek() {
+            Some("cube") => Some("3"),
+            Some(w) => lookup(ORDINALS, w),
+            None => None,
+        };
+        if let Some(n) = index
+            && self.peek_at(1).is_some_and(|t| t.low == "root")
+            && self.peek_at(2).is_some_and(|t| t.low == "of")
+        {
+            self.pos += 3;
+            let x = b(self.factor(ctx)?);
+            return Some(if n == "2" { Expr::Sqrt(x) } else { Expr::Root(b(atom_from(n)), x) });
+        }
+        for (word, latex, sign) in [("dot", "\\cdot", "·"), ("cross", "\\times", "×")] {
+            if self.eat(&[word, "product", "of"]) {
+                let left = self.factor(ctx)?;
+                if !self.eat_any(&[&["and"], &["with"]]) {
+                    return None;
+                }
+                return Some(Expr::Bin(latex, sign, b(left), b(self.factor(ctx)?)));
+            }
+        }
+        for (word, make) in [("floor", Expr::Floor as fn(Box<Expr>) -> Expr), ("ceiling", Expr::Ceil)] {
+            if self.eat(&[word, "of"]) {
+                // "the floor of 3 apartments" is a floor.
+                return self.term(ctx).filter(|e| !matches!(e, Expr::Num(_))).map(|e| make(b(e)));
+            }
+        }
+        if self.eat(&["determinant", "of"]) {
+            let x = set_name(self.factor(ctx)?);
+            return Some(Expr::Func("\\det".into(), "det".into(), b(x)));
+        }
+        if self.eat(&["transpose", "of"]) {
+            return self.primary(ctx).map(|e| Expr::Sup(b(e), b(Expr::Var("T".into()))));
+        }
+        if self.eat(&["empty", "set"]) {
+            return Some(Expr::Const("\\emptyset", "∅"));
+        }
+        if self.math_mode {
+            let sign = if self.eat(&["for", "all"]) {
+                Some(("\\forall", "∀"))
+            } else if self.eat_any(&[&["there", "exists"], &["there", "exist"]]) {
+                if self.peek_at(1).is_some_and(|t| is_letter(&t.raw)) {
+                    self.eat(&["a"]); // "there exists a y"
+                }
+                Some(("\\exists", "∃"))
+            } else {
+                None
+            };
+            if let Some((l, u)) = sign {
+                return self.primary(BOUND).filter(|e| !matches!(e, Expr::Num(_))).map(|e| Expr::Quant(l, u, b(e)));
+            }
+        }
         if self.eat_any(&[&["square", "root", "of"], &["root", "of"], &["sqrt", "of"]]) {
             return self.factor(ctx).map(|e| Expr::Sqrt(b(e)));
         }
@@ -655,6 +776,10 @@ impl<'a> Parser<'a> {
             ("\\prod", "∏", true)
         } else if self.eat(&["integral"]) {
             ("\\int", "∫", false)
+        } else if self.eat(&["double", "integral"]) {
+            ("\\iint", "∬", false)
+        } else if self.eat(&["triple", "integral"]) {
+            ("\\iiint", "∭", false)
         } else {
             return None;
         };
@@ -673,10 +798,12 @@ impl<'a> Parser<'a> {
             upper = Some(b(self.sum(BOUND)?));
         } else if has_var && self.eat(&["over"]) {
             var = Some(b(self.index_atom()?));
+        } else if latex.contains("iint") && self.eat(&["over"]) {
+            lower = Some(b(set_name(self.index_atom()?)));
         }
         self.eat(&["of"]);
         let body = self.sum(ctx)?;
-        let body = if latex == "\\int" { with_differential(body) } else { body };
+        let body = if latex.ends_with("int") { with_differential(body) } else { body };
         Some(Expr::BigOp { latex, uni, var, lower, upper, body: b(body) })
     }
 }
@@ -742,14 +869,20 @@ fn uppercase_vars(e: Expr) -> Expr {
     }
 }
 
-/// "integral of x squared d x": the trailing `d x` is a differential, not d times x.
+/// A set or a matrix: a single letter is a capital.
+fn set_name(e: Expr) -> Expr {
+    if matches!(e, Expr::Var(_)) { uppercase_vars(e) } else { e }
+}
+
+/// "integral of x squared d x": the trailing `d x` is a differential, not d times x. A double
+/// integral has two.
 fn with_differential(body: Expr) -> Expr {
     if let Expr::Juxt(mut items) = body {
-        let n = items.len();
-        if n >= 2 && items[n - 2] == Expr::Var("d".into()) && matches!(items[n - 1], Expr::Var(_)) {
-            let v = items.pop().unwrap();
-            items.pop();
-            items.push(Expr::Diff(b(v)));
+        let mut n = items.len();
+        while n >= 2 && items[n - 2] == Expr::Var("d".into()) && matches!(items[n - 1], Expr::Var(_)) {
+            let v = items.remove(n - 1);
+            items[n - 2] = Expr::Diff(b(v));
+            n -= 2;
         }
         return if items.len() == 1 { items.pop().unwrap() } else { Expr::Juxt(items) };
     }
@@ -853,7 +986,14 @@ fn subscript(s: &str) -> Option<String> {
 }
 
 fn needs_parens(e: &Expr) -> bool {
-    matches!(e, Expr::Bin(..) | Expr::Rel(..) | Expr::Frac(..) | Expr::Neg(_) | Expr::Juxt(_))
+    matches!(
+        e,
+        Expr::Bin(..) | Expr::Rel(..) | Expr::SetOp(..) | Expr::Frac(..) | Expr::Neg(_) | Expr::Juxt(_)
+    )
+}
+
+fn under_root(sign: String, x: &Expr) -> String {
+    if x.is_atom() { format!("{sign}{}", uni(x)) } else { format!("{sign}({})", uni(x)) }
 }
 
 fn uni(e: &Expr) -> String {
@@ -866,7 +1006,7 @@ fn uni(e: &Expr) -> String {
         Expr::Greek(_, c) => c.to_string(),
         Expr::Const(_, u) => u.to_string(),
         Expr::Neg(x) => format!("-{}", wrap(x)),
-        Expr::Bin(_, op, l, r) | Expr::Rel(_, op, l, r) => format!("{} {op} {}", uni(l), uni(r)),
+        Expr::Bin(_, op, l, r) | Expr::Rel(_, op, l, r) | Expr::SetOp(_, op, l, r) => format!("{} {op} {}", uni(l), uni(r)),
         Expr::Frac(n, d) => format!("{}/{}", wrap(n), wrap(d)),
         Expr::Juxt(items) => {
             let mut s = String::new();
@@ -900,13 +1040,19 @@ fn uni(e: &Expr) -> String {
         Expr::Accent(_, c, x) => format!("{}{c}", wrap(x)),
         Expr::Postfix(x, p) => format!("{}{p}", wrap(x)),
         Expr::Func(_, name, arg) => format!("{name}({})", uni(arg)),
-        Expr::Sqrt(x) => {
-            if x.is_atom() {
-                format!("√{}", uni(x))
-            } else {
-                format!("√({})", uni(x))
-            }
-        }
+        Expr::Sqrt(x) => under_root("√".into(), x),
+        Expr::Root(n, x) => under_root(
+            match uni(n).as_str() {
+                "3" => "∛".into(),
+                "4" => "∜".into(),
+                n => superscript(n).unwrap_or_default() + "√",
+            },
+            x,
+        ),
+        Expr::Floor(x) => format!("⌊{}⌋", uni(x)),
+        Expr::Ceil(x) => format!("⌈{}⌉", uni(x)),
+        Expr::Binom(n, k) => format!("C({}, {})", uni(n), uni(k)),
+        Expr::Quant(_, sign, x) => format!("{sign}{}", uni(x)),
         Expr::Abs(x) => format!("|{}|", uni(x)),
         Expr::Paren(x) => format!("({})", uni(x)),
         Expr::BigOp { uni: sym, var, lower, upper, body, .. } => {
@@ -957,7 +1103,7 @@ fn tex(e: &Expr) -> String {
         Expr::Neg(x) => format!("-{}", wrap(x)),
         // "one over N times sigma ...": a big operator after × reads as plain juxtaposition.
         Expr::Bin("\\times", _, l, r) if matches!(**r, Expr::BigOp { .. }) => format!("{} {}", tex(l), tex(r)),
-        Expr::Bin(op, _, l, r) | Expr::Rel(op, _, l, r) => format!("{} {op} {}", tex(l), tex(r)),
+        Expr::Bin(op, _, l, r) | Expr::Rel(op, _, l, r) | Expr::SetOp(op, _, l, r) => format!("{} {op} {}", tex(l), tex(r)),
         // "negative one over N" → -\frac{1}{N}, the conventional placement of the sign.
         Expr::Frac(n, d) if matches!(**n, Expr::Neg(_)) => {
             let Expr::Neg(inner) = &**n else { unreachable!() };
@@ -985,6 +1131,11 @@ fn tex(e: &Expr) -> String {
         Expr::Postfix(x, p) => format!("{}{p}", wrap(x)),
         Expr::Func(name, _, arg) => format!("{name}({})", tex(arg)),
         Expr::Sqrt(x) => format!("\\sqrt{{{}}}", tex(x)),
+        Expr::Root(n, x) => format!("\\sqrt[{}]{{{}}}", tex(n), tex(x)),
+        Expr::Floor(x) => format!("\\lfloor {} \\rfloor", tex(x)),
+        Expr::Ceil(x) => format!("\\lceil {} \\rceil", tex(x)),
+        Expr::Binom(n, k) => format!("\\binom{{{}}}{{{}}}", tex(n), tex(k)),
+        Expr::Quant(sign, _, x) => format!("{sign} {}", tex(x)),
         Expr::Abs(x) => format!("\\lvert {} \\rvert", tex(x)),
         Expr::Paren(x) => format!("({})", tex(x)),
         Expr::BigOp { latex, var, lower, upper, body, .. } => {
@@ -1030,7 +1181,7 @@ pub fn convert(text: &str, style: MathStyle) -> String {
             i += 1;
             continue;
         }
-        let mut p = Parser { t: &toks, pos: i, caps: &caps };
+        let mut p = Parser { t: &toks, pos: i, caps: &caps, math_mode: lone_greek };
         let parsed = p.relation(TOP).filter(|e| e.is_structural(lone_greek));
         match parsed {
             Some(e) if p.pos > i && (p.pos - i >= 2 || lone_greek) => {
@@ -1191,6 +1342,77 @@ mod tests {
             "The integral part of the plan is testing.",
             "Give me two to three hours.",
             "Take the square of the problem seriously.",
+        ] {
+            assert_eq!(u(s), s, "Unicode altered prose: {s}");
+            assert_eq!(l(s), s, "LaTeX altered prose: {s}");
+        }
+    }
+
+    #[test]
+    fn roots_products_and_rounding() {
+        assert_eq!(l("the cube root of 27"), r"\sqrt[3]{27}");
+        assert_eq!(u("the cube root of 27"), "∛27");
+        assert_eq!(l("the nth root of x plus 1"), r"\sqrt[n]{x} + 1");
+        assert_eq!(u("the nth root of x"), "ⁿ√x");
+        assert_eq!(u("square root of 2"), "√2");
+        assert_eq!(l("the dot product of u and v"), r"u \cdot v");
+        assert_eq!(u("The dot product of U and V."), "u · v");
+        assert_eq!(l("the cross product of a and b"), "the cross product of a and b", "an article, as in prose");
+        assert_eq!(l("the product from i equals 1 to n of i"), r"\prod_{i=1}^{n} i");
+        assert_eq!(l("the floor of x over 2"), r"\lfloor \frac{x}{2} \rfloor");
+        assert_eq!(u("the ceiling of n over 2"), "⌈n/2⌉");
+        assert_eq!(l("log base 2 of n"), r"\log_2(n)");
+        assert_eq!(l("log base 10 of n"), r"\log_{10}(n)");
+        assert_eq!(u("log base two of n"), "log₂(n)");
+        assert_eq!(l("log of n"), r"\log(n)");
+    }
+
+    #[test]
+    fn choosing_matrices_and_double_integrals() {
+        assert_eq!(l("n choose k"), r"\binom{n}{k}");
+        assert_eq!(u("10 choose 3 equals 120"), "C(10, 3) = 120");
+        assert!(!l("n minus 1 choose k").contains("binom"), "unclear, so no guess");
+        assert_eq!(l("the determinant of a is not equal to 0"), r"\det(A) \neq 0");
+        assert_eq!(l("the transpose of x"), "x^T");
+        assert_eq!(l("the double integral of x y dx dy"), r"\iint xy \, dx \, dy");
+        assert_eq!(u("double integral over D of x squared d x d y"), "∬_{D} x² dx dy");
+    }
+
+    #[test]
+    fn sets_and_logic() {
+        assert_eq!(l("A union B"), r"A \cup B");
+        assert_eq!(u("a intersect b equals the empty set"), "A ∩ B = ∅");
+        assert_eq!(l("x is an element of A union B"), r"x \in A \cup B");
+        assert_eq!(l("A is a subset of B"), r"A \subseteq B");
+        assert_eq!(l("x equals 1 implies y equals 2"), r"x = 1 \implies y = 2");
+        assert_eq!(l("f of x equals 0 for all x"), r"$f(x) = 0$ $\forall x$");
+        assert_eq!(l("there exists a y such that y squared equals 2"), r"$\exists y$ such that $y^2 = 2$");
+        for s in ["for all x in the list", "there exists a y axis", "return the empty set"] {
+            assert_eq!(u(s), s, "outside Math mode");
+        }
+    }
+
+    #[test]
+    fn new_math_words_in_ordinary_speech() {
+        for s in [
+            "The floor of the kitchen is wet.",
+            "The floor of 3 apartments was wet.",
+            "The ceiling of a building.",
+            "You choose what to do.",
+            "I choose 5 of them.",
+            "Choose a color for all of us.",
+            "For all I know, it works.",
+            "The student union building is closed.",
+            "They formed a union by Friday.",
+            "The intersection of Main Street and Second.",
+            "This implies a lot of work.",
+            "This is a subset of the data.",
+            "There exists a better way.",
+            "The dot product of the vectors is small.",
+            "The root of the problem.",
+            "The cube root of the number.",
+            "The determinant of the matrix.",
+            "Our log base is large.",
         ] {
             assert_eq!(u(s), s, "Unicode altered prose: {s}");
             assert_eq!(l(s), s, "LaTeX altered prose: {s}");
