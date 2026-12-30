@@ -135,13 +135,26 @@ static NUMBER_CORRECTION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b\d[\d.:,]*(?:\s*(?:%|percent|[ap]\.?m\.?))?,?\s+(?:no,?\s+)?(?:wait|weight|sorry|i mean|actually|make (?:it|that)|rather)[,.]?\s+(\d)")
         .unwrap()
 });
+/// "Actually no, make it ...", between what was said first and what replaces it.
+const NO_MAKE_IT: &str =
+    r"[.,]{0,2}\s+(?:actually[,.]?\s+no|no[,.]?\s+(?:wait|weight)|wait[,.]?\s+no)[,.]?\s+(?:make\s+(?:it|that)\s+)?";
 /// "Tuesday at 2 p.m. Actually no, make it Wednesday at 4:30 p.m." → "Wednesday at 4:30 p.m.": a day corrected
 /// by a day, both with a time or both without. The small rewrite model often keeps both.
 static DAY_CORRECTION: LazyLock<Regex> = LazyLock::new(|| {
     let day = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day";
     let time = r"\s+at\s+(?:\d{1,2}(?::\d\d)?(?:\s?[ap]\.?m\b)?|noon|midnight)";
-    let no = r"[.,]{0,2}\s+(?:actually[,.]?\s+no|no[,.]?\s+(?:wait|weight)|wait[,.]?\s+no)[,.]?\s+(?:make\s+(?:it|that)\s+)?(?:on\s+)?";
+    let no = format!(r"{NO_MAKE_IT}(?:on\s+)?");
     Regex::new(&format!(r"(?i)\b(?:{day}{time}{no}({day}{time})|{day}{no}({day})(\s+at\b)?)")).unwrap()
+});
+/// "30 seconds. No wait, 45 seconds" and "at 2 p.m., actually no, 3 p.m.": the same unit twice, so it is clear
+/// what is replaced. The caller compares the units.
+static QUANTITY_CORRECTION: LazyLock<Regex> = LazyLock::new(|| {
+    let amount = r"\d[\d.,:]*";
+    let unit = r"%|[ap]\.?m\b|[a-z]+";
+    Regex::new(&format!(
+        r"(?i)\b(?<whole>{amount}\s?(?<old>{unit}){NO_MAKE_IT}(?:at\s+)?(?<new>{amount}\s?(?<unit>{unit})))"
+    ))
+    .unwrap()
 });
 static MULTI_SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]{2,}").unwrap());
 static NEW_PARAGRAPH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[,.]?\s*\bnew paragraph\b[,.]?\s*").unwrap());
@@ -222,6 +235,14 @@ pub fn normalize(raw: &str, dict: &DictMatcher, opts: NormalizeOptions) -> Strin
             (Some(new), _) => new.as_str().to_string(),
             (_, Some(new)) => format!("{}{}", new.as_str(), c.get(3).map_or("", |at| at.as_str())),
             _ => c[0].to_string(),
+        })
+        .into_owned();
+    s = QUANTITY_CORRECTION
+        .replace_all(&s, |c: &regex::Captures| {
+            let unit = |name: &str| c[name].to_lowercase().replace('.', "").trim_end_matches('s').to_string();
+            let clock = |u: &str| u == "am" || u == "pm";
+            let (old, new) = (unit("old"), unit("unit"));
+            c[if old == new || (clock(&old) && clock(&new)) { "new" } else { "whole" }].to_string()
         })
         .into_owned();
     s = NUMBER_CORRECTION.replace_all(&s, "$1").into_owned();
@@ -699,6 +720,29 @@ mod tests {
             "We prefer CamelCase over everything else here.",
         ] {
             assert_eq!(run(Mode::Technical, same), same);
+        }
+    }
+
+    #[test]
+    fn a_corrected_amount_or_time_leaves_only_the_new_one() {
+        for (said, meant) in [
+            ("Set the timeout to 30 seconds. Actually no, make it 45 seconds.", "Set the timeout to 45 seconds."),
+            ("Set the timeout to 30 seconds. No wait, 45 seconds.", "Set the timeout to 45 seconds."),
+            ("Order 1 box, no wait, 3 boxes of paper.", "Order 1 box, no wait, 3 boxes of paper."),
+            ("Wait 1 minute, no wait, 5 minutes.", "Wait 5 minutes."),
+            ("We meet at 2 p.m. Actually no, make it 3 p.m.", "We meet at 3 p.m."),
+            ("We meet at 11 a.m., no wait, at 1:30 p.m. in the lab.", "We meet at 1:30 p.m. in the lab."),
+            (
+                "Give it a 20% discount, actually no, 25% discount.",
+                "Give it a 20% discount, actually no, 25% discount.",
+            ),
+            ("Reserve 2 rooms. Actually no, 3 people are ill.", "Reserve 2 rooms. Actually no, 3 people are ill."),
+            (
+                "It takes 30 seconds. Actually, 45 seconds is the limit.",
+                "It takes 30 seconds. Actually, 45 seconds is the limit.",
+            ),
+        ] {
+            assert_eq!(run(Mode::Clean, said), meant);
         }
     }
 

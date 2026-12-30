@@ -986,10 +986,7 @@ fn subscript(s: &str) -> Option<String> {
 }
 
 fn needs_parens(e: &Expr) -> bool {
-    matches!(
-        e,
-        Expr::Bin(..) | Expr::Rel(..) | Expr::SetOp(..) | Expr::Frac(..) | Expr::Neg(_) | Expr::Juxt(_)
-    )
+    matches!(e, Expr::Bin(..) | Expr::Rel(..) | Expr::SetOp(..) | Expr::Frac(..) | Expr::Neg(_) | Expr::Juxt(_))
 }
 
 fn under_root(sign: String, x: &Expr) -> String {
@@ -1006,7 +1003,9 @@ fn uni(e: &Expr) -> String {
         Expr::Greek(_, c) => c.to_string(),
         Expr::Const(_, u) => u.to_string(),
         Expr::Neg(x) => format!("-{}", wrap(x)),
-        Expr::Bin(_, op, l, r) | Expr::Rel(_, op, l, r) | Expr::SetOp(_, op, l, r) => format!("{} {op} {}", uni(l), uni(r)),
+        Expr::Bin(_, op, l, r) | Expr::Rel(_, op, l, r) | Expr::SetOp(_, op, l, r) => {
+            format!("{} {op} {}", uni(l), uni(r))
+        }
         Expr::Frac(n, d) => format!("{}/{}", wrap(n), wrap(d)),
         Expr::Juxt(items) => {
             let mut s = String::new();
@@ -1103,7 +1102,9 @@ fn tex(e: &Expr) -> String {
         Expr::Neg(x) => format!("-{}", wrap(x)),
         // "one over N times sigma ...": a big operator after × reads as plain juxtaposition.
         Expr::Bin("\\times", _, l, r) if matches!(**r, Expr::BigOp { .. }) => format!("{} {}", tex(l), tex(r)),
-        Expr::Bin(op, _, l, r) | Expr::Rel(op, _, l, r) | Expr::SetOp(op, _, l, r) => format!("{} {op} {}", tex(l), tex(r)),
+        Expr::Bin(op, _, l, r) | Expr::Rel(op, _, l, r) | Expr::SetOp(op, _, l, r) => {
+            format!("{} {op} {}", tex(l), tex(r))
+        }
         // "negative one over N" → -\frac{1}{N}, the conventional placement of the sign.
         Expr::Frac(n, d) if matches!(**n, Expr::Neg(_)) => {
             let Expr::Neg(inner) = &**n else { unreachable!() };

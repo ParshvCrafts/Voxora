@@ -257,8 +257,13 @@ impl Engine {
                 }
                 s
             }
-            settings::LoadOutcome::Recovered { settings, backup, error } => {
+            settings::LoadOutcome::Recovered { mut settings, backup, error } => {
                 tracing::error!("settings unreadable ({error}); moved to {}", backup.display());
+                // Nothing could be read, so the key is not the user's choice either: as on a first start.
+                if settings == Settings::default() && hotkey::right_alt_types_characters() {
+                    settings.hotkey.dictation_key = "RightCtrl".into();
+                    let _ = settings::save(&paths.settings, &settings);
+                }
                 settings
             }
             other => other.settings(),
@@ -1050,7 +1055,7 @@ impl Engine {
     pub fn update_settings(self: &Arc<Self>, mut new: Settings) -> Result<(), String> {
         validate(&new)?;
         let on_disk = |f: &str| self.paths.models.join(f).exists();
-        let mut model_changed = hardware::fit_language(&mut new);
+        let mut model_changed = hardware::fit_language(&mut new, *self.tier.lock().unwrap());
         // Back to English before the other model was downloaded: no need for it.
         if new.asr.language == "en"
             && new.asr.model == hardware::SMALL_MULTI

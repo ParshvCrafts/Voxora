@@ -72,11 +72,11 @@ pub fn tune(s: &mut Settings, tier: Tier) {
     if tier != Tier::Gpu && s.llm.managed && s.llm.model == llm.model {
         s.llm.model = REWRITE_SMALL.into();
     }
-    fit_language(s);
+    fit_language(s, tier);
 }
 
 /// Not every speech model can do every language. Returns whether it was replaced.
-pub fn fit_language(s: &mut Settings) -> bool {
+pub fn fit_language(s: &mut Settings, tier: Tier) -> bool {
     let wrong = match s.asr.model.as_str() {
         SMALL_EN => s.asr.language != "en",
         // "auto" can be any language.
@@ -84,7 +84,9 @@ pub fn fit_language(s: &mut Settings) -> bool {
         _ => false,
     };
     if wrong {
-        s.asr.model = SMALL_MULTI.into();
+        // Parakeet can be chosen on a computer whose graphics card runs the large model.
+        let large = tier != Tier::Cpu && s.asr.use_gpu;
+        s.asr.model = if large { AsrSettings::default().model } else { SMALL_MULTI.into() };
     }
     wrong
 }
@@ -147,9 +149,9 @@ mod tests {
 
         let mut s = Settings::default();
         tune(&mut s, Tier::Cpu);
-        assert!(!fit_language(&mut s));
+        assert!(!fit_language(&mut s, Tier::Cpu));
         s.asr.language = "auto".into();
-        assert!(fit_language(&mut s));
+        assert!(fit_language(&mut s, Tier::Cpu));
         assert_eq!(s.asr.model, SMALL_MULTI);
     }
 
@@ -158,8 +160,18 @@ mod tests {
         for (language, model) in [("en", PARAKEET), ("de", PARAKEET), ("hi", SMALL_MULTI), ("auto", SMALL_MULTI)] {
             let mut s = Settings::default();
             (s.asr.model, s.asr.language) = (PARAKEET.into(), language.into());
-            assert_eq!(fit_language(&mut s), model != PARAKEET, "{language}");
+            assert_eq!(fit_language(&mut s, Tier::Cpu), model != PARAKEET, "{language}");
             assert_eq!(s.asr.model, model, "{language}");
+        }
+    }
+
+    #[test]
+    fn leaving_parakeet_on_a_graphics_card_gives_the_large_model() {
+        for (use_gpu, model) in [(true, AsrSettings::default().model), (false, SMALL_MULTI.into())] {
+            let mut s = Settings::default();
+            (s.asr.model, s.asr.language, s.asr.use_gpu) = (PARAKEET.into(), "hi".into(), use_gpu);
+            assert!(fit_language(&mut s, Tier::Gpu));
+            assert_eq!(s.asr.model, model);
         }
     }
 
